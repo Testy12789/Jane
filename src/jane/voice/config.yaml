@@ -1,0 +1,18 @@
+audio:
+  sample_rate: 16000
+  channels: 1
+  max_duration: 5
+  dtype: float32
+  frame_size: 512
+
+vad:
+  threshold: 0.5
+  min_speech_duration_ms: 250
+  min_silence_duration_ms: 500
+  speech_pad_ms: 100
+
+stt:
+  lang: "ru"
+debug:
+  save_audio: false
+  audio_dir: recordings
