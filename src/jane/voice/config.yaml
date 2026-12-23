@@ -1,9 +1,12 @@
 audio:
   sample_rate: 16000
   channels: 1
-  max_duration: 5
   dtype: float32
   frame_size: 512
+  
+  max_duration: 10
+  silence_duration: 1.0
+  start_threshold: 0.02
 
 vad:
   threshold: 0.5
