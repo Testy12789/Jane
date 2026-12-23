@@ -1,18 +1,15 @@
 audio:
-  sample_rate: 16000
-  channels: 1
-  max_duration: 5
-  dtype: float32
-  frame_size: 512
-
+  device: null           # null = микрофон системы
+  wait_seconds: 7        # ожидание первого слова
+  pause_seconds: 1.15    # тишина, завершающая фразу
+  max_seconds: 20        # ограничение одной реплики
+  padding_seconds: 0.32  # запас до и после речи
 vad:
-  threshold: 0.5
-  min_speech_duration_ms: 250
-  min_silence_duration_ms: 500
-  speech_pad_ms: 100
-
+  threshold: 0.45
+  min_speech_duration_ms: 160
+  min_silence_duration_ms: 200
 stt:
-  lang: "ru"
-debug:
-  save_audio: false
-  audio_dir: recordings
+  model: small
+  lang: ru
+  device: auto          # auto, cpu или cuda
+  beam_size: 5
