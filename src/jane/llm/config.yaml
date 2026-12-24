@@ -5,15 +5,15 @@ fallback: llama_local
 models:
   qwen_local:
     provider: ollama
-    model: qwen2.5:3b
+    model: qwen3.5:4b
     type: local
 
-    llama_local:
-      provider: ollama
-      model: llama3.1:8b
-      type: local
+  llama_local:
+    provider: ollama
+    model: llama3.1:8b
+    type: local
 
-    cloud:
-      provider: openai
-      model: SOMEMODEl
-      type: cloud
+  cloud:
+    provider: openai
+    model: SOMEMODEl
+    type: cloud

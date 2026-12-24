@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from jane.core.context import MAX_TURNS, Memory
-from jane.llm.chat import commands, run
+from jane.llm.chat import commands, default_model, run
 from jane.llm.manager import LLManager
 
 
@@ -123,12 +123,16 @@ class MemoryTests(unittest.TestCase):
         response.status = 200
         response.read.return_value = b'{"message":{"content":"OK"}}'
         self.m.remember("город", "Казань")
-        agent = LLManager("ollama/test", memory=self.m)
+        self.assertEqual(default_model(), "ollama/qwen3.5:4b")
+        agent = LLManager(default_model(), memory=self.m)
         self.assertEqual(asyncio.run(agent.generate("Мой город?")), "OK")
-        connection.assert_called_once_with("127.0.0.1", 11434, timeout=90)
+        connection.assert_called_once_with("127.0.0.1", 11434, timeout=240)
         args = connection.return_value.request.call_args.args
         self.assertEqual(args[:2], ("POST", "/api/chat"))
-        self.assertIn("Казань", json.loads(args[2])["messages"][-1]["content"])
+        payload = json.loads(args[2])
+        self.assertEqual(payload["model"], "qwen3.5:4b")
+        self.assertFalse(payload["think"])
+        self.assertIn("Казань", payload["messages"][-1]["content"])
         connection.return_value.close.assert_called_once()
 
     def test_cloud_model_name_rejected_before_connection(self):

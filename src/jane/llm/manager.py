@@ -12,9 +12,14 @@ def local_chat(model, messages):
     """Direct loopback only. No proxy, redirects or automatic cloud fallback."""
     name = model.partition("/")[2]
     if not name or "cloud" in name.casefold() or "/" in name:
-        raise ValueError("Укажите локальную модель, например ollama/qwen2.5:3b.")
-    body = json.dumps({"model": name, "messages": messages, "stream": False})
-    client = HTTPConnection("127.0.0.1", 11434, timeout=90)
+        raise ValueError("Укажите локальную модель, например ollama/qwen3.5:4b.")
+    request = {"model": name, "messages": messages, "stream": False}
+    if name.startswith("qwen3.5:"):
+        request["think"] = False
+        request["options"] = {"temperature": 0.1, "presence_penalty": 0.0}
+    body = json.dumps(request)
+    # First launch can include loading weights and compiling GPU kernels.
+    client = HTTPConnection("127.0.0.1", 11434, timeout=240)
     try:
         client.request("POST", "/api/chat", body, {"Content-Type": "application/json"})
         response = client.getresponse()

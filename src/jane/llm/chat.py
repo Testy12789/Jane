@@ -7,12 +7,14 @@ from functools import lru_cache
 import os
 from pathlib import Path
 import sqlite3
+import yaml
 
 from jane.core.context import Memory, normalize
 from jane.llm.manager import LLManager
 
 PROMPT = (
-    "Ты Jane, персональный голосовой помощник. Отвечай кратко, на русском языке "
+    "Ты Jane, персональный голосовой помощник. Отвечай на все части последнего вопроса. "
+    "Указания о формате предыдущих ответов не переносятся на новый вопрос. Отвечай на русском языке "
     "и на ты. Если данных нет, уточни вопрос. Не выдумывай факты и не утверждай, "
     "что выполнила команду или что-то сохранила. Память меняет только пользователь."
 )
@@ -66,7 +68,6 @@ def commands(memory, line):
 
 @lru_cache(maxsize=1)
 def voice_engine():
-    import yaml
     from jane.voice.vad import Recorder, detector
     from jane.voice.stt import STT
     path = Path(__file__).parents[1] / "voice" / "config.yaml"
@@ -117,11 +118,15 @@ async def run(memory, model):
                 if result is not None:
                     print(result)
                     continue
+            if len(agent.history) == 1:
+                print("Жду ответа модели. Первый запуск может занять несколько минут.", flush=True)
             print("Jane:", await agent.generate(line))
         except (ValueError, sqlite3.Error) as exc:
             print(f"Ошибка: {exc}")
         except ConnectionRefusedError:
             print("Локальная Ollama не запущена. Команды /memory и /get доступны без неё.")
+        except TimeoutError:
+            print("Модель не ответила за 4 минуты. Запрос не сохранён. Попробуйте ещё раз.")
         except ImportError as exc:
             print(f"Проверьте установку зависимостей Jane: {exc}")
         except Exception as exc:
@@ -129,11 +134,17 @@ async def run(memory, model):
                   "Проверьте микрофон, Ollama и установленную модель. /help")
 
 
+def default_model():
+    config = yaml.safe_load(Path(__file__).with_name("config.yaml").read_text(encoding="utf-8"))
+    active = config["models"][config["active"]]
+    return f"{active['provider']}/{active['model']}"
+
+
 def main():
     parser = argparse.ArgumentParser(description="Jane с локальной памятью")
     parser.add_argument("--profile", default="default")
     parser.add_argument("--private", action="store_true", help="чистый сеанс без записи в базу")
-    parser.add_argument("--model", default="ollama/qwen2.5:3b")
+    parser.add_argument("--model", default=default_model())
     args = parser.parse_args()
     try:
         with closing(Memory(":memory:" if args.private else None, args.profile)) as memory:
