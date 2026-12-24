@@ -6,7 +6,13 @@ dist/
 wheels/
 *.egg-info
 
-output*
 # Virtual environments
 .venv
+recordings/
+*.wav
 .env
+output*
+*.sqlite3*
+*.db
+*.db-wal
+*.db-shm

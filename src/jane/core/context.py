@@ -1,0 +1,119 @@
+"""Local, profile-scoped memory. Only explicit user commands write facts."""
+
+import os
+from pathlib import Path
+import re
+import sqlite3
+
+MAX_TURNS = 250
+RECENT = 6
+MAX_FACTS = 24
+
+
+def default_path():
+    root = os.getenv("LOCALAPPDATA") if os.name == "nt" else os.getenv("XDG_DATA_HOME")
+    return (Path(root) if root else Path.home() / ".local/share") / "Jane" / "memory.sqlite3"
+
+
+def normalize(value):
+    return " ".join(value.casefold().split()).replace("ё", "е")
+
+
+class Memory:
+    def __init__(self, path=None, profile="default"):
+        self.profile = normalize(profile)
+        if not re.fullmatch(r"[\w-]{1,48}", self.profile):
+            raise ValueError("Имя профиля: до 48 букв, цифр, дефисов или подчёркиваний.")
+        self.path = path if path is not None else default_path()
+        if str(self.path) != ":memory:":
+            path = Path(self.path)
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            path.touch(mode=0o600, exist_ok=True)
+        self.db = sqlite3.connect(self.path, timeout=5)
+        self.db.executescript("""
+            PRAGMA secure_delete=ON;
+            CREATE TABLE IF NOT EXISTS facts (
+                profile TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL,
+                PRIMARY KEY(profile, name)
+            );
+            CREATE TABLE IF NOT EXISTS turns (
+                id INTEGER PRIMARY KEY, profile TEXT NOT NULL,
+                question TEXT NOT NULL, answer TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS by_profile ON turns(profile, id);
+        """)
+
+    def close(self):
+        self.db.close()
+
+    def facts(self):
+        return dict(self.db.execute(
+            "SELECT name,value FROM facts WHERE profile=? ORDER BY name", (self.profile,)
+        ))
+
+    def remember(self, name, value):
+        name, value = normalize(name), value.strip()
+        if not 1 <= len(name) <= 48 or not 1 <= len(value) <= 240:
+            raise ValueError("Нужны ключ (1–48 символов) и значение (1–240 символов).")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            facts = self.facts()
+            if name not in facts and len(facts) >= MAX_FACTS:
+                raise ValueError("Память заполнена. Удалите запись командой /forget.")
+            self.db.execute("""
+                INSERT INTO facts VALUES (?, ?, ?)
+                ON CONFLICT(profile,name) DO UPDATE SET value=excluded.value
+            """, (self.profile, name, value))
+
+    def forget(self, name):
+        with self.db:
+            return self.db.execute("DELETE FROM facts WHERE profile=? AND name=?",
+                                   (self.profile, normalize(name))).rowcount > 0
+
+    def save_turn(self, question, answer):
+        with self.db:
+            self.db.execute("INSERT INTO turns(profile,question,answer) VALUES (?,?,?)",
+                            (self.profile, question, answer))
+            self.db.execute("""
+                DELETE FROM turns WHERE profile=? AND id NOT IN
+                (SELECT id FROM turns WHERE profile=? ORDER BY id DESC LIMIT ?)
+            """, (self.profile, self.profile, MAX_TURNS))
+
+    def turns(self, limit=RECENT):
+        rows = self.db.execute("""
+            SELECT question,answer FROM turns WHERE profile=? ORDER BY id DESC LIMIT ?
+        """, (self.profile, limit)).fetchall()
+        return rows[::-1]
+
+    def search(self, query):
+        needle = normalize(query)
+        if not needle:
+            raise ValueError("После /find напишите слово или фразу.")
+        return [pair for pair in self.turns(MAX_TURNS)
+                if any(needle in normalize(text) for text in pair)][-5:]
+
+    def related(self, query):
+        """Find up to two older user messages by shared, uncommon words."""
+        ignored = {"когда", "какой", "какая", "какие", "почему", "напомни", "расскажи",
+                   "пожалуйста", "помнишь", "сегодня", "нужно", "можешь", "только"}
+
+        def tokens(text):
+            return set(re.findall(r"\w{5,}", normalize(text))) - ignored
+
+        terms = tokens(query)
+        if not terms:
+            return []
+        archive = self.turns(MAX_TURNS)[:-RECENT]
+        matches = [tokens(q) & terms for q, _ in archive]
+        ranked = []
+        for i, common in enumerate(matches):
+            if common:
+                score = sum(1 / sum(t in m for m in matches) for t in common)
+                ranked.append((score, i))
+        return [archive[i][0][:400] for _, i in sorted(ranked, reverse=True)[:2]]
+
+    def clear(self, *, include_facts=False):
+        with self.db:
+            self.db.execute("DELETE FROM turns WHERE profile=?", (self.profile,))
+            if include_facts:
+                self.db.execute("DELETE FROM facts WHERE profile=?", (self.profile,))
