@@ -10,6 +10,8 @@ wheels/
 .venv
 recordings/
 *.wav
+*.onnx
+*.onnx.json
 .env
 output*
 *.sqlite3*

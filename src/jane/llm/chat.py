@@ -12,6 +12,8 @@ import yaml
 from jane.core.context import Memory, normalize
 from jane.llm.manager import LLManager
 from jane.llm import web
+from jane.voice.dialogue import talk
+from jane.voice.tts import OutputError, Piper, Speaker
 
 PROMPT = (
     "Ты Jane, персональный голосовой помощник. Отвечай на все части последнего вопроса. "
@@ -28,6 +30,12 @@ HELP = """Запомни тема = голосовой помощник   или
 /clear          удалить диалоги, оставив факты
 /erase          удалить всю память текущего профиля с подтверждением
 /voice          продиктовать вопрос
+/talk           разговор с обращением «Джейн» до «Джейн, стоп»
+/tts on|off     читать ответы чата вслух или выключить звук
+/repeat         прочитать последний ответ чата ещё раз
+/note текст     сохранить заметку локально
+/notes          десять последних заметок с номерами
+/delnote номер  удалить одну заметку с подтверждением
 /dictate тема   продиктовать значение для ключа
 /search запрос  поиск в интернете без записи в историю
 /news тема      заголовки с датами и ссылками
@@ -44,6 +52,16 @@ def commands(memory, line):
     action, _, arg = line.strip().partition(" ")
     action = normalize(action)
     arg = arg.strip()
+    if action == "/note":
+        return f"Заметка №{memory.add_note(arg)} сохранена."
+    if action == "/notes":
+        return "\n".join(f"№{i}. {body}" for i, body in memory.notes()) or "Заметок пока нет."
+    if action == "/delnote":
+        if not arg.isdecimal() or len(arg) > 18:
+            return "Укажите номер заметки из /notes."
+        if input(f"Удалить заметку №{arg}? [да/нет] ").strip().casefold() != "да":
+            return "Отменено."
+        return "Удалено." if memory.delete_note(int(arg)) else "Такой заметки нет."
     if action in ("/remember", "запомни"):
         name, sep, value = arg.partition("=")
         if not sep:
@@ -65,7 +83,7 @@ def commands(memory, line):
         memory.clear()
         return "История профиля удалена. Закреплённые факты сохранены."
     if action == "/erase":
-        if input("Удалить все факты и диалоги этого профиля? Введите УДАЛИТЬ: ") == "УДАЛИТЬ":
+        if input("Удалить факты, заметки и диалоги этого профиля? Введите УДАЛИТЬ: ") == "УДАЛИТЬ":
             memory.clear(include_facts=True)
             return "Память профиля очищена."
         return "Отменено."
@@ -86,10 +104,18 @@ def voice_engine():
     return Recorder(detector(cfg["vad"]), **cfg["audio"]), mic, STT(**cfg["stt"])
 
 
-def dictate():
+def capture():
     from jane.voice.speech import level, listen
     recorder, mic, stt = voice_engine()
-    text = stt.transcribe(level(listen(recorder, mic)))
+    audio = listen(recorder, mic)
+    if recorder.reason == "limit":
+        print("Слишком длинная фраза. Попробуйте сказать короче.")
+        return None
+    return stt.transcribe(level(audio))
+
+
+def dictate():
+    text = capture()
     if not text:
         print("Речь не распознана.")
         return None
@@ -98,22 +124,71 @@ def dictate():
     return None
 
 
-async def run(memory, model, web_mode="ask"):
+async def respond(line, agent, model, web_mode, *, spoken=False, local=False):
+    if web_mode == "off" and line.partition(" ")[0].lower() in {"/read", "/search", "/news"}:
+        return "Интернет отключён. Включить: /web ask"
+    request = None if local or web_mode == "off" else web.route(line)
+    if request:
+        if spoken or (web_mode == "ask" and not request.explicit):
+            confirm = input(f"Отправить в интернет «{request.target()}»? [да/нет] ")
+            if confirm.strip().casefold() not in {"да", "д", "yes", "y"}:
+                return "Запрос отменён. Для локального ответа используйте /local вопрос."
+        print("Проверяю источники…", flush=True)
+        return await web.answer(request, model)
+    if len(agent.history) == 1:
+        print("Жду ответа модели. Первый запуск может занять несколько минут.", flush=True)
+    return await agent.generate(line)
+
+
+async def run(memory, model, web_mode="ask", *, speak=False, start_talk=False):
     agent = LLManager(model, PROMPT, memory=memory)
+    speaker = Speaker(speak)
+
+    async def voice_answer(line):
+        return await respond(line, agent, model, web_mode, spoken=True)
+
     print(f"Jane • {memory.profile} • {memory.path}")
-    print("Факты и диалоги сохраняются локально." if memory.path != ":memory:"
+    print("Факты, заметки и диалоги сохраняются локально." if memory.path != ":memory:"
           else "Временная память до выхода.")
     print("Введите /help для списка команд. Пример: запомни тема = голосовой ввод")
     print(f"Интернет: {web_mode}. /help — режимы и команды поиска.")
     if web_mode != "off":
         print("/search, /news и /read отправляют запрос сразу. /web off — отключить.")
     while True:
-        line = input("Вы: ").strip()
+        line = "/talk" if start_talk else input("Вы: ").strip()
+        start_talk = False
         if not line:
             continue
         if line == "/bye":
             return
         try:
+            if line == "/talk":
+                voice = Piper.discover()
+
+                def say(text):
+                    print("Jane:", text, flush=True)
+                    voice.say(text)
+
+                try:
+                    print("Голосовой режим. Начните с «Джейн». Для выхода скажите «Джейн, стоп» или нажмите Ctrl+C.")
+                    await talk(memory, capture, say, voice_answer)
+                except KeyboardInterrupt:
+                    print()
+                finally:
+                    print("Микрофон выключен. Для разговора введите /talk.")
+                continue
+            if line in ("/tts on", "/tts off"):
+                if line == "/tts on":
+                    Piper.discover()
+                speaker.enabled = line == "/tts on"
+                print("Озвучивание включено." if speaker.enabled else "Озвучивание выключено.")
+                continue
+            if line == "/repeat":
+                if speaker.last:
+                    speaker.speak(speaker.last, force=True)
+                else:
+                    print("Пока нет ответа для повтора.")
+                continue
             spoken = line == "/voice"
             local = line.startswith("/local ")
             if spoken or line.startswith("/dictate "):
@@ -139,22 +214,11 @@ async def run(memory, model, web_mode="ask"):
                 if result is not None:
                     print(result)
                     continue
-            if web_mode == "off" and line.partition(" ")[0].lower() in {"/read", "/search", "/news"}:
-                print("Интернет отключён. Включить: /web ask")
-                continue
-            request = None if local or web_mode == "off" else web.route(line)
-            if request:
-                if spoken or (web_mode == "ask" and not request.explicit):
-                    confirm = input(f"Отправить в интернет «{request.target()}»? [да/нет] ")
-                    if confirm.strip().casefold() not in {"да", "д", "yes", "y"}:
-                        print("Запрос отменён. Для локального ответа используйте /local вопрос.")
-                        continue
-                print("Проверяю источники…", flush=True)
-                print("Jane:", await web.answer(request, model))
-                continue
-            if len(agent.history) == 1:
-                print("Жду ответа модели. Первый запуск может занять несколько минут.", flush=True)
-            print("Jane:", await agent.generate(line))
+            answer = await respond(line, agent, model, web_mode, spoken=spoken, local=local)
+            print("Jane:", answer, flush=True)
+            speaker.speak(answer)
+        except OutputError as exc:
+            print(exc)
         except (ValueError, sqlite3.Error) as exc:
             print(f"Ошибка: {exc}")
         except ConnectionRefusedError:
@@ -179,12 +243,14 @@ def main():
     parser.add_argument("--profile", default="default")
     parser.add_argument("--private", action="store_true", help="чистый сеанс без записи в базу")
     parser.add_argument("--model", default=default_model())
+    parser.add_argument("--speak", action="store_true", help="озвучивать ответы чата")
+    parser.add_argument("--talk", action="store_true", help="начать голосовой разговор")
     parser.add_argument("--web", choices=("ask", "auto", "off"), help="режим доступа к интернету")
     args = parser.parse_args()
     try:
         with closing(Memory(":memory:" if args.private else None, args.profile)) as memory:
             mode = args.web or ("off" if args.private else "ask")
-            asyncio.run(run(memory, args.model, mode))
+            asyncio.run(run(memory, args.model, mode, speak=args.speak, start_talk=args.talk))
     except (KeyboardInterrupt, EOFError):
         print()
     except (OSError, sqlite3.Error, ValueError) as exc:

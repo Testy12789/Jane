@@ -41,6 +41,10 @@ class Memory:
                 question TEXT NOT NULL, answer TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS by_profile ON turns(profile, id);
+            CREATE TABLE IF NOT EXISTS notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, body TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS notes_by_profile ON notes(profile, id);
         """)
 
     def close(self):
@@ -69,6 +73,25 @@ class Memory:
         with self.db:
             return self.db.execute("DELETE FROM facts WHERE profile=? AND name=?",
                                    (self.profile, normalize(name))).rowcount > 0
+
+    def add_note(self, body):
+        body = body.strip()
+        if not body or len(body) > 500:
+            raise ValueError("Введите от 1 до 500 символов для заметки.")
+        with self.db:
+            return self.db.execute("INSERT INTO notes(profile,body) VALUES (?,?)",
+                                   (self.profile, body)).lastrowid
+
+    def notes(self, limit=10):
+        return self.db.execute(
+            "SELECT id,body FROM notes WHERE profile=? ORDER BY id DESC LIMIT ?",
+            (self.profile, limit)
+        ).fetchall()
+
+    def delete_note(self, number):
+        with self.db:
+            return bool(self.db.execute("DELETE FROM notes WHERE profile=? AND id=?",
+                                        (self.profile, number)).rowcount)
 
     def save_turn(self, question, answer):
         with self.db:
@@ -116,4 +139,5 @@ class Memory:
         with self.db:
             self.db.execute("DELETE FROM turns WHERE profile=?", (self.profile,))
             if include_facts:
+                self.db.execute("DELETE FROM notes WHERE profile=?", (self.profile,))
                 self.db.execute("DELETE FROM facts WHERE profile=?", (self.profile,))
