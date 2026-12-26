@@ -88,10 +88,24 @@ class Memory:
             (self.profile, limit)
         ).fetchall()
 
-    def delete_note(self, number):
+    def edit_note(self, number, original, body):
+        body = body.strip()
+        if not body or len(body) > 500:
+            raise ValueError("Введите от 1 до 500 символов для заметки.")
         with self.db:
-            return bool(self.db.execute("DELETE FROM notes WHERE profile=? AND id=?",
-                                        (self.profile, number)).rowcount)
+            changed = self.db.execute(
+                "UPDATE notes SET body=? WHERE profile=? AND id=? AND body=?",
+                (body, self.profile, number, original)
+            ).rowcount
+            if not changed:
+                raise ValueError("Заметка изменилась в другом окне. Откройте её заново.")
+
+    def delete_note(self, number, *, original=None):
+        with self.db:
+            return bool(self.db.execute(
+                "DELETE FROM notes WHERE profile=? AND id=? AND (? IS NULL OR body=?)",
+                (self.profile, number, original, original)
+            ).rowcount)
 
     def save_turn(self, question, answer):
         with self.db:

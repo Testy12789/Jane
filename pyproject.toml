@@ -24,6 +24,7 @@ cuda = [
 ]
 
 [project.scripts]
+jane-desktop = 'jane.desktop:main'
 jane-chat = 'jane.llm.chat:main'
 jane = "jane.voice.main:main"
 

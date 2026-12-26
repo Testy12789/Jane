@@ -87,12 +87,14 @@ class Piper:
             raise OutputError("Синтезатор не вернул звуковые данные.")
         return result.stdout
 
-    def say(self, text):
+    def say(self, text, *, cancelled=None):
         import numpy as np
         import sounddevice as sd
         from scipy.signal import resample_poly
 
         pcm = self.synthesize(text)
+        if cancelled is not None and cancelled.is_set():
+            return
         try:
             rate = int(sd.query_devices(kind="output")["default_samplerate"])
             samples = np.frombuffer(pcm, dtype="<i2").astype("float32") / 32768
@@ -101,7 +103,13 @@ class Piper:
                 samples = resample_poly(samples, rate // factor, self.rate // factor)
             # Finish playback before the next microphone stream is opened.
             with sd.OutputStream(channels=1, samplerate=rate, dtype="float32") as output:
-                output.write(np.clip(samples * 0.75, -1, 1))
+                samples = np.clip(samples * 0.75, -1, 1)
+                step = len(samples) if cancelled is None else rate // 10
+                for start in range(0, len(samples), step):
+                    if cancelled is not None and cancelled.is_set():
+                        output.abort()
+                        return
+                    output.write(samples[start:start+step])
             time.sleep(0.18)
         except (OSError, ValueError, sd.PortAudioError) as exc:
             raise OutputError("Устройство воспроизведения недоступно.") from exc

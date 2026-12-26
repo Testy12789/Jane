@@ -53,7 +53,7 @@ def level(samples):
     return samples * min(4.0, 0.95 / peak)
 
 
-def listen(recorder, device=None):
+def listen(recorder, device=None, *, ready=None, cancelled=None):
     info = sd.query_devices(device, "input")
     rate = int(info["default_samplerate"])
     size = round(rate * BLOCK / RATE)
@@ -61,11 +61,16 @@ def listen(recorder, device=None):
 
     def blocks(stream):
         while True:
+            if cancelled is not None and cancelled.is_set():
+                return
             data, overflow = stream.read(size)
             if overflow:
                 raise RuntimeError("Пропуск звука с микрофона. Повторите запись.")
             yield filt.apply(data[:, 0])[:BLOCK]
 
     with sd.InputStream(device=device, channels=1, samplerate=rate, dtype="float32") as stream:
-        print(f"Говорите ({info['name']})…", file=sys.stderr, flush=True)
+        if ready:
+            ready()
+        else:
+            print(f"Говорите ({info['name']})…", file=sys.stderr, flush=True)
         return recorder.capture(blocks(stream))

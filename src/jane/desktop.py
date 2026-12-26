@@ -1,0 +1,630 @@
+"""Jane desktop for Windows and Linux. All Tk and SQLite access stays on this thread."""
+
+import argparse
+from contextlib import closing
+from queue import Empty
+import re
+import sqlite3
+import sys
+import tkinter as tk
+from tkinter import messagebox
+
+from jane import desktop_jobs as jobs
+from jane.core import desktop as tools
+from jane.core.context import Memory, normalize
+from jane.llm import chat, web
+from jane.llm.manager import LLManager
+from jane.voice.dialogue import NOTE, READ, addressed, key
+
+NAV = "#18213b"
+NAV_ON = "#303d62"
+PAPER = "#f4f6fb"
+WHITE = "#ffffff"
+INK = "#17213d"
+DIM = "#596682"
+PURPLE = "#5648cd"
+PALE = "#e9e7ff"
+MINT = "#5eded1"
+BORDER = "#dce1ef"
+FONT = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
+DESKTOP_PROMPT = (
+    " Ты работаешь в приложении Jane на компьютере. Микрофон включается кнопкой «Диктовка». "
+    "Речь распознаёт Whisper, ответы даёт локальная модель через Ollama. "
+    "Приложение может читать ответы вслух через Piper, вести заметки, ставить таймер "
+    "и открывать калькулятор или файловый менеджер с подтверждением. "
+    "Доступ к интернету нужен только для веб-поиска и первоначальной загрузки моделей. "
+    "Для поиска предложи пользователю нажать «Искать в сети». "
+    "Ты отвечаешь текстом и не управляешь компьютером напрямую."
+)
+
+
+def font(size=11, bold=False):
+    return FONT, -round(size * 1.4), "bold" if bold else "normal"
+
+
+def panel(parent, color=PAPER, **kw):
+    return tk.Frame(parent, bg=color, **kw)
+
+
+def label(parent, text, size=11, fg=INK, bold=False, **kw):
+    return tk.Label(parent, text=text, font=font(size, bold), bg=parent["bg"],
+                    fg=fg, bd=0, anchor="w", **kw)
+
+
+def button(parent, text, action, bg=WHITE, fg=INK, **kw):
+    active = {PURPLE: "#4436b7", NAV: NAV_ON, NAV_ON: "#415075"}.get(bg, "#dedcfb")
+    return tk.Button(parent, text=text, command=action, bg=bg, fg=fg, bd=0,
+                     activebackground=active, activeforeground=fg, cursor="hand2",
+                     relief="flat", font=font(10, True), padx=13, pady=8,
+                     highlightthickness=0, **kw)
+
+
+def textbox(parent, **kw):
+    box = tk.Text(parent, font=font(), wrap="word", bd=0, relief="flat", bg=WHITE,
+                   fg=INK, insertbackground=PURPLE, selectbackground=PURPLE,
+                   selectforeground=WHITE, padx=14, pady=10, spacing2=3, **kw)
+    box.tag_configure("strong", font=font(11, True))
+    return box
+
+
+def insert_answer(box, text):
+    """Apply simple bold spans only to ordinary prose. Leave code intact."""
+    offset = 0
+    if "`" not in text:
+        for span in re.finditer(r"\*\*([^*\n]+)\*\*", text):
+            box.insert("end", text[offset:span.start()], ())
+            box.insert("end", span[1], "strong")
+            offset = span.end()
+    box.insert("end", text[offset:], ())
+
+
+def wave(parent, scale=1, color=MINT):
+    canvas = tk.Canvas(parent, width=48*scale, height=42*scale,
+                       bg=parent["bg"], highlightthickness=0)
+    for i, size in enumerate((5, 12, 8, 18, 12, 6, 10)):
+        x = (5 + i*6) * scale
+        canvas.create_line(x, (21-size)*scale, x, (21+size)*scale,
+                           capstyle="round", width=4*scale, fill=color)
+    return canvas
+
+
+class Jane:
+    def __init__(self, root, memory, startup=None):
+        self.root, self.memory, self.startup = root, memory, startup
+        self.model = chat.default_model()
+        self.agent = LLManager(self.model, chat.PROMPT + DESKTOP_PROMPT, memory=memory)
+        self.job = self.poll_id = self.current = None
+        self.recording = False
+        self.last = ""
+        self.timer = tools.Timer()
+        self.status = tk.StringVar(value="Enter отправляет вопрос   ·   Shift + Enter добавляет строку")
+        self.voice = tk.BooleanVar(value=False)
+        self.pages, self.tabs = {}, {}
+        root.title("Jane   •   " + memory.profile)
+        icon = tk.PhotoImage(width=48, height=48)
+        icon.put(NAV, to=(0, 0, 48, 48))
+        for i, size in enumerate((5, 12, 8, 18, 12, 6, 10)):
+            icon.put(MINT, to=(4+i*6, 24-size, 8+i*6, 24+size))
+        root.iconphoto(True, icon)
+        root.geometry(f"{min(1000, root.winfo_screenwidth()-40)}x{min(700, root.winfo_screenheight()-90)}")
+        root.minsize(820, 590)
+        root.configure(bg=PAPER)
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        root.report_callback_exception = self.report
+        side = panel(root, NAV, width=205)
+        side.pack(side="left", fill="y")
+        side.pack_propagate(False)
+        brand = panel(side, NAV)
+        brand.pack(fill="x", padx=19, pady=(27, 33))
+        wave(brand).pack(side="left")
+        label(brand, "Jane", 21, WHITE, True).pack(side="left", padx=7)
+        for name in ("Диалог", "Заметки", "История"):
+            self.pages[name] = panel(root)
+            tab = button(side, name, lambda n=name: self.show(n), NAV, "#c8d1eb", anchor="w")
+            tab.pack(fill="x", padx=15, pady=3)
+            self.tabs[name] = tab
+        label(side, "ИНСТРУМЕНТЫ", 9, "#a0adcf", True).pack(fill="x", padx=27, pady=(30, 8))
+        for title, phrase in (("Калькулятор", "Открой калькулятор"),
+                              ("Мои файлы", "Открой проводник")):
+            button(side, title, lambda p=phrase: self.action(p), NAV, WHITE,
+                   anchor="w").pack(fill="x", padx=15)
+        private = str(memory.path) == ":memory:"
+        label(side, "Временный сеанс" if private else "Профиль  ·  " + memory.profile,
+              10, "#bfcae8").pack(side="bottom", fill="x", padx=23, pady=23)
+        self.timer_btn = button(side, "Таймер", self.timer_dialog, NAV_ON, MINT)
+        self.timer_btn.pack(fill="x", padx=15, pady=12)
+        self.build_chat()
+        self.build_notes()
+        self.build_history()
+        self.show("Диалог")
+        root.bind("<Control-Return>", self.shortcut)
+        root.bind("<Escape>", lambda e: self.stop())
+        self.tick()
+
+    def report(self, kind, exc, tb):
+        msg = str(exc) if isinstance(exc, (ValueError, sqlite3.Error)) else jobs.failure(exc)
+        messagebox.showerror("Jane", msg, parent=self.root)
+
+    def show(self, name):
+        if self.current == name:
+            return
+        if self.recording:
+            self.stop()
+        if self.current:
+            self.pages[self.current].pack_forget()
+            self.tabs[self.current].configure(bg=NAV, fg="#c8d1eb")
+        self.current = name
+        self.pages[name].pack(fill="both", expand=True, padx=26, pady=20)
+        self.tabs[name].configure(bg=NAV_ON, fg=WHITE)
+        if name == "Диалог":
+            self.draft.focus_set()
+        elif name == "Заметки":
+            self.load_notes()
+        else:
+            self.history()
+
+    def heading(self, name):
+        head = panel(self.pages[name])
+        head.pack(fill="x", pady=(0, 17))
+        label(head, name, 19, bold=True).pack(side="left")
+        return head
+
+    def build_chat(self):
+        page = self.pages["Диалог"]
+        head = self.heading("Диалог")
+        tk.Checkbutton(head, text="Читать вслух", variable=self.voice, bg=PAPER,
+                       activebackground=PAPER, fg=INK, font=font(10), cursor="hand2"
+                       ).pack(side="right")
+        self.repeat = button(head, "Повторить", self.replay, PALE, PURPLE, state="disabled")
+        self.repeat.pack(side="right", padx=10)
+        self.copy = button(head, "Копировать", self.copy_last, WHITE, INK, state="disabled")
+        self.copy.pack(side="right")
+        bottom = panel(page)
+        bottom.pack(side="bottom", fill="x", pady=(12, 0))
+        self.cancel = button(bottom, "Стоп", self.stop, PALE, PURPLE)
+        label(bottom, "", 10, DIM, textvariable=self.status).pack(side="left", fill="x", expand=True)
+        box = panel(page, WHITE, highlightbackground=BORDER, highlightthickness=1)
+        box.pack(side="bottom", fill="x", pady=(14, 0))
+        self.draft = textbox(box, height=3, undo=True)
+        self.draft.pack(fill="x")
+        self.hint = label(self.draft, "Сообщение для Jane…", 11, "#7b849e")
+        self.hint.place(x=16, y=10)
+        self.hint.bind("<Button-1>", lambda e: self.draft.focus_set())
+        self.draft.bind("<<Modified>>", self.draft_changed)
+        self.draft.bind("<Return>", self.enter)
+        bar = panel(box, WHITE)
+        bar.pack(fill="x", padx=10, pady=(0, 10))
+        self.send_btn = button(bar, "Отправить", self.send, PURPLE, WHITE)
+        self.send_btn.pack(side="right")
+        self.mic = button(bar, "Диктовка", self.dictate, PALE, PURPLE)
+        self.mic.pack(side="left")
+        self.internet = button(bar, "Искать в сети", lambda: self.send(True))
+        self.internet.pack(side="left", padx=4)
+        self.to_note = button(bar, "В заметки", self.save_draft)
+        self.to_note.pack(side="left")
+        self.stage = panel(page, WHITE, highlightbackground=BORDER, highlightthickness=1)
+        self.stage.pack(fill="both", expand=True)
+        self.intro = panel(self.stage, WHITE)
+        self.intro.place(relx=.5, rely=.5, anchor="center")
+        wave(self.intro, 2, PURPLE).pack()
+        label(self.intro, "Чем помочь?", 21, bold=True).pack(pady=(8, 4))
+        label(self.intro, "Напишите вопрос или продиктуйте его.", 11, DIM).pack()
+        samples = panel(self.intro, WHITE)
+        samples.pack(pady=(24, 0))
+        for title in ("Сегодняшняя дата", "Таймер на 5 минут"):
+            phrase = "Какая сегодня дата?" if title.startswith("Сегодня") else title
+            button(samples, title, lambda p=phrase: self.insert_example(p),
+                   PALE, PURPLE).pack(side="left", padx=4)
+        self.log = textbox(self.stage, state="disabled", width=24, height=3)
+        self.log.tag_configure("Вы", foreground=DIM, font=font(10, True), spacing1=10)
+        self.log.tag_configure("Jane", foreground=PURPLE, font=font(10, True), spacing1=10)
+        self.log.tag_configure("Система", foreground="#99501b", font=font(10, True), spacing1=10)
+        self.scroll = tk.Scrollbar(self.stage, command=self.log.yview)
+        self.log.configure(yscrollcommand=self.scroll.set)
+
+    def draft_changed(self, event):
+        if self.draft.get("1.0", "end-1c"):
+            self.hint.place_forget()
+        else:
+            self.hint.place(x=16, y=10)
+        self.draft.edit_modified(False)
+
+    def write(self, text, role=None):
+        if not self.log.winfo_manager():
+            self.intro.place_forget()
+            self.scroll.pack(side="right", fill="y")
+            self.log.pack(fill="both", expand=True)
+        follow = self.log.yview()[1] > .98 or role == "Вы"
+        self.log.configure(state="normal")
+        if role:
+            self.log.insert("end", role + "\n", role)
+        self.log.insert("end", text)
+        self.log.configure(state="disabled")
+        if follow:
+            self.log.see("end")
+
+    def insert_example(self, text):
+        if not self.input():
+            self.draft.insert("1.0", text)
+        self.draft.focus_set()
+
+    def input(self):
+        return self.draft.get("1.0", "end-1c").strip()
+
+    def clear_draft(self):
+        self.draft.delete("1.0", "end")
+        self.draft.edit_reset()
+
+    def enter(self, event):
+        if event.state & 1:
+            return None
+        self.send()
+        return "break"
+
+    def shortcut(self, event):
+        if event.widget is self.draft:
+            return "break"
+        if self.current == "Заметки":
+            self.save_note()
+        else:
+            self.send()
+        return "break"
+
+    def answer(self, text, streamed=False):
+        if not streamed:
+            self.write(text, "Jane")
+        self.write("\n\n")
+        self.last = text
+        self.copy.configure(state="normal")
+        self.repeat.configure(state="normal")
+        if self.voice.get():
+            self.replay()
+
+    def copy_last(self):
+        if self.last:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(self.last)
+            self.status.set("Ответ скопирован.")
+
+    def replay(self):
+        if self.last and not self.job:
+            self.work("Читаю вслух…", jobs.speak, (self.last,), lambda _: None)
+
+    def action(self, text):
+        action = tools.local_action(text)
+        if not action:
+            return None
+        kind, value = action
+        if kind == "launch":
+            if messagebox.askyesno("Jane", f"Открыть приложение «{value}»?", parent=self.root):
+                tools.launch(value)
+                return "Запрошен запуск приложения «" + value + "»."
+            return "Запуск отменён."
+        if kind == "timer":
+            return self.set_timer(value)
+        if kind == "stop":
+            self.timer.stop()
+            return "Таймер выключен."
+        return value
+
+    def send(self, online=False):
+        text = self.input()
+        if self.job or not text or self.current != "Диалог":
+            return
+        if len(text) > 4000:
+            raise ValueError("Сократите сообщение до 4000 символов.")
+        cmd = text.partition(" ")[0].lower()
+        if online or cmd in {"/search", "/read", "/news"}:
+            request = web.route(text) or web.route("/search " + text)
+            if not messagebox.askyesno("Поиск в интернете",
+                    f"Отправить в интернет?\n\n{request.target()}", parent=self.root):
+                return
+            self.clear_draft()
+            self.write(text + "\n", "Вы")
+            self.work("Проверяю источники…", jobs.search, (self.model, request), self.answer)
+            return
+        line = addressed(text) or text
+        match = NOTE.match(line)
+        if match or cmd == "/note":
+            body = line[match.end():] if match else text.partition(" ")[2]
+            self.save_draft(body.strip())
+            return
+        if key(line) in READ:
+            latest = self.memory.notes(1)
+            reply = latest[0][1] if latest else "Заметок пока нет."
+        elif cmd in {"/get", "напомни", "/remember", "запомни", "/memory", "/notes"}:
+            reply = chat.commands(self.memory, text)
+        elif cmd.startswith("/"):
+            raise ValueError("В окне доступны /get, /remember, /memory, /note, /notes, /search, /news и /read.")
+        else:
+            reply = self.action(text)
+        self.clear_draft()
+        self.write(text + "\n", "Вы")
+        if reply is not None:
+            self.answer(reply)
+            return
+        messages = self.agent.messages_for(text)
+        self.write("", "Jane")
+        start = self.log.index("end-1c")
+
+        def finish(result):
+            if "**" in result:
+                self.log.configure(state="normal")
+                self.log.delete(start, "end-1c")
+                insert_answer(self.log, result)
+                self.log.configure(state="disabled")
+            self.memory.save_turn(text, result)
+            self.answer(result, streamed=True)
+            if self.current == "История":
+                self.history()
+
+        self.work("Жду ответа локальной модели…", jobs.ask,
+                  (self.model, messages, self.startup), finish)
+
+    def dictate(self):
+        if self.job:
+            return
+
+        def insert(text):
+            self.draft.insert("end-1c", (" " if self.input() else "") + text)
+            self.draft.see("end")
+            self.status.set("Проверьте текст перед отправкой или сохранением.")
+            self.draft.focus_set()
+
+        self.work("Подготовка микрофона…", jobs.dictate, (), insert)
+
+    def work(self, status, function, args, finish):
+        self.status.set(status)
+        self.job = jobs.Job()
+        self.finish = finish
+        self.recording = function is jobs.dictate
+        for widget in (self.mic, self.internet, self.send_btn, self.repeat, self.to_note):
+            widget.configure(state="disabled")
+        self.copy.configure(state="disabled")
+        self.cancel.pack(side="right")
+        self.job.start(function, *args)
+        self.poll_id = self.root.after(35, self.poll)
+
+    def idle(self):
+        self.job = None
+        self.recording = False
+        self.cancel.pack_forget()
+        for widget in (self.mic, self.internet, self.send_btn, self.to_note):
+            widget.configure(state="normal")
+        self.repeat.configure(state="normal" if self.last else "disabled")
+        self.copy.configure(state="normal" if self.last else "disabled")
+        self.status.set("Готова к работе")
+
+    def stop(self):
+        if self.job:
+            self.job.cancelled.set()
+            self.root.after_cancel(self.poll_id)
+            self.idle()
+            self.write("\n")
+            self.write("Остановлено.\n", "Система")
+
+    def poll(self):
+        for _ in range(100):
+            try:
+                kind, value = self.job.events.get_nowait()
+            except Empty:
+                break
+            if kind == "status":
+                self.status.set(value)
+            elif kind == "chunk":
+                self.status.set("Печатаю ответ…")
+                self.write(value)
+            else:
+                self.idle()
+                if kind == "error":
+                    self.write("\n")
+                    self.write(value + "\n", "Система")
+                else:
+                    self.finish(value)
+                return
+        self.poll_id = self.root.after(35, self.poll)
+
+    def build_notes(self):
+        page = self.pages["Заметки"]
+        head = self.heading("Заметки")
+        button(head, "+  Новая", lambda: self.open_note(None), PURPLE, WHITE).pack(side="right")
+        label(page, "Поиск по тексту", 10, DIM).pack(anchor="w", pady=(0, 5))
+        self.needle = tk.StringVar()
+        search = tk.Entry(page, textvariable=self.needle, font=font(), bd=0, fg=INK, bg=WHITE)
+        search.pack(fill="x", ipady=8, pady=(0, 14))
+        self.needle.trace_add("write", lambda *_: self.load_notes())
+        footer = panel(page)
+        footer.pack(side="bottom", fill="x", pady=(12, 0))
+        button(footer, "Сохранить", self.save_note, PURPLE, WHITE).pack(side="right")
+        self.drop = button(footer, "Удалить", self.delete_note, WHITE, "#a83246")
+        self.drop.pack(side="right", padx=12)
+        self.count = label(footer, "0 / 500", 10, DIM)
+        self.count.pack(side="left")
+        self.listbox = tk.Listbox(page, font=font(), fg=INK, bg=WHITE, bd=0,
+                                  highlightthickness=0, selectbackground=PURPLE,
+                                  activestyle="none", exportselection=False, height=6)
+        self.listbox.pack(fill="both", expand=True)
+        self.listbox.bind("<<ListboxSelect>>", self.pick)
+        self.title = label(page, "Новая заметка", 11, bold=True)
+        self.title.pack(anchor="w", pady=(15, 8))
+        self.editor = textbox(page, height=6, undo=True)
+        self.editor.pack(fill="both", expand=True)
+        self.editor.bind("<<Modified>>", self.note_count)
+        self.note_id = None
+        self.original = ""
+        self.drop.configure(state="disabled")
+
+    def note_count(self, event):
+        n = len(self.body())
+        self.count.configure(text=f"{n} / 500", fg=DIM if n <= 500 else "#a83246")
+        self.editor.edit_modified(False)
+
+    def body(self):
+        return self.editor.get("1.0", "end-1c").strip()
+
+    def save_draft(self, body=None):
+        if self.job:
+            return
+        text = self.input() if body is None else body
+        if not text or len(text) > 500:
+            raise ValueError("Для заметки нужно от 1 до 500 символов.")
+        if messagebox.askyesno("Сохранить заметку?", text, parent=self.root):
+            number = self.memory.add_note(text)
+            self.clear_draft()
+            self.status.set(f"Заметка №{number} сохранена.")
+            self.write(f"Заметка №{number} сохранена.\n", "Система")
+
+    def load_notes(self):
+        query = normalize(self.needle.get())
+        self.rows = [(i, s) for i, s in self.memory.notes(-1) if query in normalize(s)]
+        self.listbox.delete(0, "end")
+        for index, (number, text) in enumerate(self.rows):
+            self.listbox.insert("end", f"  {number}    " + " ".join(text.split())[:95])
+            if number == self.note_id:
+                self.listbox.selection_set(index)
+                self.listbox.see(index)
+        if not self.rows:
+            self.listbox.insert("end", "  Ничего не найдено" if query else "  Здесь появятся заметки")
+
+    def pick(self, event):
+        indices = self.listbox.curselection()
+        if indices and self.rows:
+            self.open_note(self.rows[indices[0]])
+
+    def discard(self):
+        return self.body() == self.original or messagebox.askyesno(
+            "Заметки", "Отбросить несохранённые изменения?", parent=self.root)
+
+    def open_note(self, row, force=False):
+        if not force and not self.discard():
+            self.load_notes()
+            return
+        self.note_id, self.original = row or (None, "")
+        self.editor.delete("1.0", "end")
+        self.editor.insert("1.0", self.original)
+        self.editor.edit_reset()
+        self.title.configure(text=f"Заметка №{self.note_id}" if row else "Новая заметка")
+        self.drop.configure(state="normal" if row else "disabled")
+        self.load_notes()
+        self.editor.focus_set()
+
+    def save_note(self):
+        text = self.body()
+        if self.note_id is None:
+            number = self.memory.add_note(text)
+        else:
+            number = self.note_id
+            self.memory.edit_note(number, self.original, text)
+        self.needle.set("")
+        self.open_note((number, text), force=True)
+
+    def delete_note(self):
+        if self.note_id and messagebox.askyesno(
+                "Заметки", f"Удалить заметку №{self.note_id} вместе с правками?", parent=self.root):
+            if not self.memory.delete_note(self.note_id, original=self.original):
+                raise ValueError("Запись изменилась в другом окне. Откройте её заново.")
+            self.open_note(None, force=True)
+
+    def build_history(self):
+        page = self.pages["История"]
+        head = self.heading("История")
+        button(head, "Очистить", self.clear_history, WHITE, "#a83246").pack(side="right")
+        label(page, "Последние 30 диалогов с моделью. Поиск по всей истории профиля.",
+              10, DIM).pack(anchor="w", pady=(0, 10))
+        self.query = tk.StringVar()
+        self.query.trace_add("write", lambda *_: self.history())
+        tk.Entry(page, font=font(), textvariable=self.query, bg=WHITE, fg=INK,
+                 bd=0).pack(fill="x", ipady=8, pady=(0, 14))
+        self.archive = textbox(page, width=25, height=5)
+        scroll = tk.Scrollbar(page, command=self.archive.yview)
+        scroll.pack(side="right", fill="y")
+        self.archive.configure(yscrollcommand=scroll.set)
+        self.archive.pack(fill="both", expand=True)
+        self.archive.tag_configure("role", foreground=PURPLE, font=font(10, True))
+
+    def history(self):
+        query = self.query.get().strip()
+        pairs = self.memory.search(query) if query else self.memory.turns(30)
+        self.archive.configure(state="normal")
+        self.archive.delete("1.0", "end")
+        if not pairs:
+            self.archive.insert("end", "Совпадений нет." if query else "История пока пуста.")
+        for question, answer in reversed(pairs):
+            self.archive.insert("end", "Вы\n", "role")
+            self.archive.insert("end", question + "\n\n")
+            self.archive.insert("end", "Jane\n", "role")
+            insert_answer(self.archive, answer + "\n\n")
+        self.archive.configure(state="disabled")
+
+    def clear_history(self):
+        if self.job:
+            raise ValueError("Сначала завершите текущую операцию в диалоге.")
+        if messagebox.askyesno("История", "Удалить все диалоги профиля? Заметки и факты сохранятся.",
+                               parent=self.root):
+            self.memory.clear()
+            self.history()
+            self.log.configure(state="normal")
+            self.log.delete("1.0", "end")
+            self.log.configure(state="disabled")
+            self.last = ""
+            self.copy.configure(state="disabled")
+            self.repeat.configure(state="disabled")
+
+    def timer_dialog(self):
+        from tkinter.simpledialog import askinteger
+        if self.timer.remaining() is not None:
+            if messagebox.askyesno("Таймер", "Остановить таймер?", parent=self.root):
+                self.timer.stop()
+        else:
+            value = askinteger("Таймер", "Сколько минут засечь?", minvalue=1, maxvalue=1440,
+                               initialvalue=5, parent=self.root)
+            if value:
+                self.set_timer(value * 60)
+
+    def set_timer(self, seconds):
+        if self.timer.remaining() is not None and not messagebox.askyesno(
+                "Таймер", "Заменить работающий таймер?", parent=self.root):
+            return "Оставила прежний таймер."
+        self.timer.start(seconds)
+        return "Таймер запущен на " + tools.clock_text(seconds) + "."
+
+    def tick(self):
+        left = self.timer.remaining()
+        if left == 0:
+            self.timer.stop()
+            self.timer_btn.configure(text="Таймер")
+            messagebox.showinfo("Jane", "Время вышло!", parent=self.root)
+        else:
+            self.timer_btn.configure(text="Таймер" if left is None else "Стоп   " + tools.clock_text(left))
+        self.tick_id = self.root.after(250, self.tick)
+
+    def close(self):
+        if not self.discard():
+            return
+        if self.timer.remaining() and not messagebox.askyesno(
+                "Jane", "При выходе таймер остановится. Закрыть окно?", parent=self.root):
+            return
+        if self.job:
+            self.job.cancelled.set()
+            self.root.after_cancel(self.poll_id)
+        self.root.after_cancel(self.tick_id)
+        self.root.destroy()
+
+
+def main(startup=None):
+    parser = argparse.ArgumentParser(description="Окно Jane")
+    parser.add_argument("--private", action="store_true")
+    parser.add_argument("--profile", default="default")
+    args = parser.parse_args()
+    root = tk.Tk()
+    try:
+        with closing(Memory(":memory:" if args.private else None, args.profile)) as memory:
+            Jane(root, memory, startup)
+            root.mainloop()
+    except (ValueError, sqlite3.Error, OSError) as exc:
+        messagebox.showerror("Jane", str(exc), parent=root)
+        root.destroy()
+
+
+if __name__ == "__main__":
+    main()
