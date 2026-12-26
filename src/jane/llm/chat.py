@@ -11,6 +11,7 @@ import yaml
 
 from jane.core.context import Memory, normalize
 from jane.llm.manager import LLManager
+from jane.llm import web
 
 PROMPT = (
     "Ты Jane, персональный голосовой помощник. Отвечай на все части последнего вопроса. "
@@ -28,6 +29,13 @@ HELP = """Запомни тема = голосовой помощник   или
 /erase          удалить всю память текущего профиля с подтверждением
 /voice          продиктовать вопрос
 /dictate тема   продиктовать значение для ключа
+/search запрос  поиск в интернете без записи в историю
+/news тема      заголовки с датами и ссылками
+/read URL       прочитать HTTPS-страницу, после адреса можно задать вопрос
+/web ask        предложить поиск с подтверждением (по умолчанию)
+/web auto       автоматически искать по фразам о свежих данных
+/web off        отключить интернет до следующего переключения
+/local вопрос   ответить без веб-поиска
 /bye            выход"""
 
 
@@ -90,12 +98,15 @@ def dictate():
     return None
 
 
-async def run(memory, model):
+async def run(memory, model, web_mode="ask"):
     agent = LLManager(model, PROMPT, memory=memory)
     print(f"Jane • {memory.profile} • {memory.path}")
     print("Факты и диалоги сохраняются локально." if memory.path != ":memory:"
           else "Временная память до выхода.")
     print("Введите /help для списка команд. Пример: запомни тема = голосовой ввод")
+    print(f"Интернет: {web_mode}. /help — режимы и команды поиска.")
+    if web_mode != "off":
+        print("/search, /news и /read отправляют запрос сразу. /web off — отключить.")
     while True:
         line = input("Вы: ").strip()
         if not line:
@@ -103,7 +114,9 @@ async def run(memory, model):
         if line == "/bye":
             return
         try:
-            if line == "/voice" or line.startswith("/dictate "):
+            spoken = line == "/voice"
+            local = line.startswith("/local ")
+            if spoken or line.startswith("/dictate "):
                 text = dictate()
                 if not text:
                     continue
@@ -113,11 +126,32 @@ async def run(memory, model):
                     continue
                 # Dictated questions cannot execute destructive commands.
                 line = text
-            else:
+            elif line == "/web" or line.startswith("/web "):
+                mode = line[4:].strip().lower()
+                if mode in {"auto", "ask", "off"}:
+                    web_mode = mode
+                print(f"Интернет: {web_mode}. Режимы: /web ask, /web auto, /web off.")
+                continue
+            elif local:
+                line = line[7:].strip()
+            elif line.partition(" ")[0].lower() not in {"/read", "/search", "/news"}:
                 result = commands(memory, line)
                 if result is not None:
                     print(result)
                     continue
+            if web_mode == "off" and line.partition(" ")[0].lower() in {"/read", "/search", "/news"}:
+                print("Интернет отключён. Включить: /web ask")
+                continue
+            request = None if local or web_mode == "off" else web.route(line)
+            if request:
+                if spoken or (web_mode == "ask" and not request.explicit):
+                    confirm = input(f"Отправить в интернет «{request.target()}»? [да/нет] ")
+                    if confirm.strip().casefold() not in {"да", "д", "yes", "y"}:
+                        print("Запрос отменён. Для локального ответа используйте /local вопрос.")
+                        continue
+                print("Проверяю источники…", flush=True)
+                print("Jane:", await web.answer(request, model))
+                continue
             if len(agent.history) == 1:
                 print("Жду ответа модели. Первый запуск может занять несколько минут.", flush=True)
             print("Jane:", await agent.generate(line))
@@ -145,10 +179,12 @@ def main():
     parser.add_argument("--profile", default="default")
     parser.add_argument("--private", action="store_true", help="чистый сеанс без записи в базу")
     parser.add_argument("--model", default=default_model())
+    parser.add_argument("--web", choices=("ask", "auto", "off"), help="режим доступа к интернету")
     args = parser.parse_args()
     try:
         with closing(Memory(":memory:" if args.private else None, args.profile)) as memory:
-            asyncio.run(run(memory, args.model))
+            mode = args.web or ("off" if args.private else "ask")
+            asyncio.run(run(memory, args.model, mode))
     except (KeyboardInterrupt, EOFError):
         print()
     except (OSError, sqlite3.Error, ValueError) as exc:
