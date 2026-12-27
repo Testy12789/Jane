@@ -7,8 +7,9 @@ import json
 import os
 from pathlib import Path
 from queue import SimpleQueue
-from threading import Event, Lock, Thread
+from threading import Lock, Thread
 
+from jane.core.cancellation import Cancellation, Cancelled, current
 from jane.core.preferences import Preferences
 from jane.llm import web
 from jane.llm.manager import local_chat
@@ -21,7 +22,7 @@ _audio = Lock()
 @dataclass
 class Job:
     events: SimpleQueue = field(default_factory=SimpleQueue)
-    cancelled: Event = field(default_factory=Event)
+    cancelled: Cancellation = field(default_factory=Cancellation)
 
     def send(self, kind, value):
         if not self.cancelled.is_set():
@@ -29,10 +30,16 @@ class Job:
 
     def start(self, work, *args):
         def run():
+            token = current.set(self.cancelled)
             try:
-                self.send("done", work(self, *args))
+                if not self.cancelled.is_set():
+                    self.send("done", work(self, *args))
+            except Cancelled:
+                pass
             except Exception as exc:
                 self.send("error", failure(exc))
+            finally:
+                current.reset(token)
         Thread(target=run, daemon=True).start()
 
 

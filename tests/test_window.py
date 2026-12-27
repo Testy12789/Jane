@@ -74,6 +74,39 @@ class WindowTest(unittest.TestCase):
             app.root.update()
         self.assertEqual(self.memory.turns(), [])
         self.assertFalse(app.job)
+        self.assertEqual(app.input(), "Привет")
+
+    def test_recover_failed_prompt_without_overwriting_next_draft(self):
+        a = self.app
+        with patch("jane.desktop.jobs.ask", side_effect=ConnectionRefusedError()):
+            a.insert_example("Первый вопрос")
+            a.send()
+            self.settle()
+            self.assertEqual(a.input(), "Первый вопрос")
+            a.send()
+            a.insert_example("Следующий черновик")
+            self.settle()
+            self.assertEqual(a.input(), "Следующий черновик")
+            a.clear_draft()
+            a.recall_draft()
+            self.assertEqual(a.input(), "Первый вопрос")
+            a.clear_draft()
+            a.new_chat()
+            a.recall_draft()
+            self.assertFalse(a.input())
+            self.assertFalse(self.memory.turns())
+
+    def test_internet_button_never_confirms_profile_writes(self):
+        a = self.app
+        with patch("tkinter.messagebox.askyesno", return_value=True) as confirm, \
+                patch("jane.desktop.jobs.search") as remote:
+            for text in ("Запиши в заметки личный текст", "/remember тест = да", "Не ищи прогноз погоды"):
+                a.clear_draft()
+                a.insert_example(text)
+                a.internet.invoke()
+                self.assertEqual(a.input(), text)
+            confirm.assert_not_called()
+            remote.assert_not_called()
 
     def test_formatting_does_not_change_saved_text(self):
         app = self.app

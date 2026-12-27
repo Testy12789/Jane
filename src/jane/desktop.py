@@ -50,6 +50,7 @@ class Jane:
         self.recording = False
         self.preferences = Preferences.load(memory)
         self.last = ""
+        self.previous_input = self.restore_on_error = ""
         self.timer = tools.Timer()
         self.status = tk.StringVar(value="Enter отправляет вопрос   ·   Shift + Enter добавляет строку")
         self.voice = tk.BooleanVar(value=False)
@@ -191,6 +192,7 @@ class Jane:
         self.hint.bind("<Button-1>", lambda e: self.draft.focus_set())
         self.draft.bind("<<Modified>>", self.draft_changed)
         self.draft.bind("<Return>", self.enter)
+        self.draft.bind("<Control-Up>", self.recall_draft)
         bar = panel(box, WHITE)
         bar.pack(fill="x", padx=10, pady=(0, 10))
         self.send_btn = button(bar, "Отправить", self.send, PURPLE, WHITE)
@@ -253,6 +255,20 @@ class Jane:
     def clear_draft(self):
         self.draft.delete("1.0", "end")
         self.draft.edit_reset()
+
+    def recall_draft(self, event=None):
+        if self.previous_input and not self.conversation.active and not self.input():
+            self.insert_example(self.previous_input)
+            self.draft.see("end")
+            return "break"
+
+    def recover(self):
+        if self.restore_on_error and not self.input():
+            self.draft.insert("1.0", self.restore_on_error)
+            self.status.set("Запрос вернулся в черновик. Его можно исправить.")
+            if self.current == "Диалог":
+                self.draft.focus_set()
+        self.restore_on_error = ""
 
     def enter(self, event):
         if event.state & 1:
@@ -329,14 +345,19 @@ class Jane:
         if len(text) > 4000:
             raise ValueError("Сократите сообщение до 4000 символов.")
         cmd = text.partition(" ")[0].lower()
-        if online or cmd in {"/search", "/read", "/news"}:
-            request = web.route(text) or web.route("/search " + text)
+        if online or cmd in web.WEB_COMMANDS:
+            try:
+                request = web.route(text, button=True)
+            except web.WebError as exc:
+                self.status.set(str(exc))
+                return
             if not messagebox.askyesno("Поиск в интернете",
                     f"Отправить в интернет?\n\n{request.target()}", parent=self.root):
                 return
             self.clear_draft()
             self.write(text + "\n", "Вы")
-            self.work("Проверяю источники…", jobs.search, (self.model, request), self.answer)
+            self.work("Проверяю источники…", jobs.search, (self.model, request), self.answer,
+                      recover=text)
             return
         line = addressed(text) or text
         match = NOTE.match(line)
@@ -381,13 +402,15 @@ class Jane:
             self.answer(previous)
             return
         messages = self.agent.messages_for(text)
+        if not self.conversation.active:
+            self.previous_input = text
         if instruction := self.preferences.instruction(spoken=self.conversation.active):
             messages[0]["content"] += "\n" + instruction
         self.write("", "Jane")
         start = self.log.index("end-1c")
 
         def finish(result):
-            if "**" in result:
+            if "**" in result or self.log.get(start, "end-1c") != result:
                 self.log.configure(state="normal")
                 self.log.delete(start, "end-1c")
                 insert_answer(self.log, result)
@@ -398,7 +421,8 @@ class Jane:
                 self.history()
 
         self.work("Жду ответа локальной модели…", jobs.ask,
-                  (self.model, messages, self.startup), finish)
+                  (self.model, messages, self.startup), finish,
+                  recover="" if self.conversation.active else text)
 
     def dictate(self):
         if self.job:
@@ -412,7 +436,8 @@ class Jane:
 
         self.work("Подготовка микрофона…", jobs.dictate, (self.preferences,), insert)
 
-    def work(self, status, function, args, finish):
+    def work(self, status, function, args, finish, *, recover=""):
+        self.restore_on_error = recover
         self.new_btn.configure(state="disabled")
         self.status.set(status)
         self.job = jobs.Job()
@@ -451,6 +476,7 @@ class Jane:
                 return
             self.write("\n")
             self.write("Остановлено.\n", "Система")
+            self.recover()
 
     def poll(self):
         for _ in range(100):
@@ -476,7 +502,9 @@ class Jane:
                     self.conversation.end("Голосовой режим выключен.")
                     self.write("\n")
                     self.write(value + "\n", "Система")
+                    self.recover()
                 else:
+                    self.restore_on_error = ""
                     self.finish(value)
                 return
         self.poll_id = self.root.after(35, self.poll)
@@ -597,6 +625,7 @@ class Jane:
         self.scroll.pack_forget()
         self.intro.place(relx=.5, rely=.5, anchor="center")
         self.last = ""
+        self.previous_input = self.restore_on_error = ""
         self.copy.configure(state="disabled")
         self.repeat.configure(state="disabled")
 

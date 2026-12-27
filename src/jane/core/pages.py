@@ -1,5 +1,6 @@
 """Read bounded public HTTPS pages. No cookies, proxy, JS or form submission."""
 
+from contextlib import closing
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from http.client import HTTPSConnection, HTTPException
@@ -9,6 +10,7 @@ import re
 import socket
 import time
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
+from jane.core.cancellation import checkpoint, watching
 
 MAX_BYTES = 1_500_000
 TIMEOUT = 8
@@ -76,6 +78,7 @@ class PublicHTTPS(HTTPSConnection):
 def fetch(url, *, feed=False):
     deadline = time.monotonic() + TIMEOUT
     for _ in range(4):
+        checkpoint()
         url = safe_url(url)
         parsed = urlsplit(url)
         remaining = deadline - time.monotonic()
@@ -86,28 +89,29 @@ def fetch(url, *, feed=False):
             path = parsed.path + ("?" + parsed.query if parsed.query else "")
             conn.request("GET", path, headers={"User-Agent": "JaneAssistant/0.1 (+https://github.com/Testy12789/Jane)",
                                                "Accept-Encoding": "identity"})
-            response = conn.getresponse()
-            if response.status in (301, 302, 303, 307, 308):
-                url = urljoin(url, response.getheader("Location", ""))
-                continue
-            if response.status != 200:
-                raise WebError(f"Сайт вернул HTTP {response.status}.")
-            kind = response.headers.get_content_type()
-            allowed = {"text/html", "application/xhtml+xml", "text/plain"}
-            if feed:
-                allowed.update({"text/xml", "application/rss+xml", "application/xml"})
-            if kind not in allowed or response.getheader("Content-Encoding", "identity") != "identity":
-                raise WebError("Не удалось прочитать формат страницы.")
-            data = bytearray()
-            while len(data) < MAX_BYTES:
-                if time.monotonic() > deadline:
-                    raise WebError("Сайт отвечает слишком долго.")
-                chunk = response.read1(min(65536, MAX_BYTES - len(data)))
-                if not chunk:
-                    break
-                data.extend(chunk)
-            charset = response.headers.get_content_charset() or "utf-8"
-            return url, data.decode(charset, errors="replace"), kind
+            with watching(conn.sock), closing(conn.getresponse()) as response:
+                if response.status in (301, 302, 303, 307, 308):
+                    url = urljoin(url, response.getheader("Location", ""))
+                    continue
+                if response.status != 200:
+                    raise WebError(f"Сайт вернул HTTP {response.status}.")
+                kind = response.headers.get_content_type()
+                allowed = {"text/html", "application/xhtml+xml", "text/plain"}
+                if feed:
+                    allowed.update({"text/xml", "application/rss+xml", "application/xml"})
+                if kind not in allowed or response.getheader("Content-Encoding", "identity") != "identity":
+                    raise WebError("Не удалось прочитать формат страницы.")
+                data = bytearray()
+                while len(data) < MAX_BYTES:
+                    if time.monotonic() > deadline:
+                        raise WebError("Сайт отвечает слишком долго.")
+                    checkpoint()
+                    chunk = response.read1(min(65536, MAX_BYTES - len(data)))
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                charset = response.headers.get_content_charset() or "utf-8"
+                return url, data.decode(charset, errors="replace"), kind
         except (OSError, HTTPException, LookupError, UnicodeError) as exc:
             raise WebError("Ошибка HTTPS. Проверьте соединение и адрес сайта.") from exc
         finally:

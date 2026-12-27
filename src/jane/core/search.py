@@ -1,6 +1,7 @@
 """Keyless web search and dated headlines. No browser session or API keys."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
@@ -138,5 +139,5 @@ def search(query):
         if len(selected) == 3:
             break
     with ThreadPoolExecutor(max_workers=3) as pool:
-        pages = pool.map(lambda hit: enrich(hit, query), selected.values())
-        return list({s.url: s for s in pages}.values())
+        futures = [pool.submit(copy_context().run, enrich, hit, query) for hit in selected.values()]
+        return list({s.url: s for s in (f.result() for f in futures)}.values())

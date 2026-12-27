@@ -1,11 +1,13 @@
 """Dialogue context for Jane. Use disk memory only with a local Ollama model."""
 
 import asyncio
+from contextlib import closing
 from datetime import datetime
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPException
 import json
 import os
 
+from jane.core.cancellation import Cancelled, checkpoint, watching
 from jane.core.context import RECENT
 from jane.core.desktop import calendar_reply
 
@@ -23,33 +25,50 @@ def local_chat(model, messages, *, emit=None, cancelled=None):
     # First launch can include loading weights and compiling GPU kernels.
     client = HTTPConnection("127.0.0.1", 11434, timeout=240)
     try:
+        checkpoint(cancelled)
         client.request("POST", "/api/chat", body, {"Content-Type": "application/json"})
-        response = client.getresponse()
-        if response.status == 404:
-            raise ValueError(f"В Ollama не найдена модель {name}.")
-        if response.status != 200:
-            raise ValueError(f"Ollama вернула ошибку {response.status}.")
-        if emit is None:
-            return json.load(response)["message"]["content"]
-        chunks = []
-        for line in response:
-            if cancelled is not None and cancelled.is_set():
-                return None
-            packet = json.loads(line)
-            if "error" in packet:
+        with watching(client.sock, cancelled):
+            with closing(client.getresponse()) as response:
+                if response.status == 404:
+                    raise ValueError(f"В Ollama не найдена модель {name}.")
+                if response.status != 200:
+                    raise ValueError(f"Ollama вернула ошибку {response.status}.")
+                return _read_reply(response, emit, cancelled)
+    except Cancelled:
+        return None
+    except (OSError, HTTPException):
+        if cancelled is not None and cancelled.is_set():
+            return None
+        raise
+    finally:
+        client.close()
+
+
+def _read_reply(response, emit, cancelled):
+    chunks = []
+    try:
+        packets = (json.load(response),) if emit is None else (json.loads(line) for line in response)
+        for packet in packets:
+            checkpoint(cancelled)
+            if not isinstance(packet, dict) or "error" in packet:
                 raise ValueError("Ollama прервала ответ.")
-            part = packet.get("message", {}).get("content", "")
+            message = packet.get("message", {})
+            part = message.get("content", "") if isinstance(message, dict) else None
+            if not isinstance(part, str):
+                raise ValueError("В ответе Ollama нет текста.")
             if part:
                 chunks.append(part)
-                emit(part)
-            if packet.get("done"):
+                if emit is not None:
+                    emit(part)
+            if emit is None or packet.get("done") is True:
+                checkpoint(cancelled)
                 result = "".join(chunks)
                 if not result.strip():
                     raise ValueError("Модель вернула пустой ответ.")
                 return result
-        raise ValueError("Соединение прервано. Неполный ответ не сохранён.")
-    finally:
-        client.close()
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Ollama вернула повреждённый ответ. Попробуй ещё раз.") from exc
+    raise ValueError("Соединение прервано. Неполный ответ не сохранён.")
 
 
 async def complete(**kwargs):

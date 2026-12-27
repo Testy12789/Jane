@@ -90,6 +90,20 @@ class ReadingTests(TestCase):
 
 
 class RoutingTests(TestCase):
+    def test_explicit_search_button_respects_offline_and_profile_intents(self):
+        for line in ("Не ищи погоду", "/note https://example.org", "Джейн, запомни, что проект называется Маяк",
+                     "Последняя заметка", "Напомни через минуту проверить новости", "Покажи память",
+                     "Запиши в заметки новости", "/get новости", "Найди ответ без интернета"):
+            with self.subTest(line=line):
+                self.assertIsNone(web.route(line))
+                with self.assertRaises(WebError):
+                    web.route(line, button=True)
+        self.assertEqual(web.route("опыты по физике", button=True).query, "опыты по физике")
+        for line in ("/search /note текст", "/search Запомни имя = Ира",
+                     "/read https://example.org вопрос jane@example.org"):
+            with self.subTest(line=line), self.assertRaises(WebError):
+                web.route(line)
+
     def test_intents(self):
         self.assertEqual(web.route("Погугли в интернете Python").query, "Python")
         self.assertEqual(web.route("Какая последняя версия Python?").tool, "search")

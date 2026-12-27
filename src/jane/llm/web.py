@@ -8,6 +8,10 @@ import json
 import re
 from urllib.parse import unquote
 
+from jane.core import facts
+from jane.core.cancellation import checkpoint
+from jane.core.phrases import NOTE, READ, addressed, key
+from jane.core.planner import LISTS, TASK, REMIND
 from jane.core.pages import WebError, clean, read_page, safe_url
 from jane.core.search import headlines, search
 from jane.llm.manager import local_chat
@@ -28,6 +32,22 @@ SECRET = re.compile(
     r"(?:token|secret|signature|auth|code)=|sk-[\w-]{10,}|gh[pousr]_\w+|"
     r"\S+@\S+\.\S+|\b(?:\d[ -]?){12,19}\b)", re.I
 )
+OFFLINE = re.compile(r"\b(?:без интернета|не ищи|не гугли|не отправляй в (?:сеть|интернет)|офлайн)\b", re.I)
+WEB_COMMANDS = {"/read", "/search", "/news"}
+
+
+def local_only(line):
+    """Keep instructions intended for profile tools away from search engines."""
+    phrase = addressed(line) or line
+    phrase = " ".join(phrase.split())
+    query = re.sub(r"^(?:покажи|прочитай|открой|перечисли|назови) ", "", key(phrase))
+    if (phrase.startswith("/") or NOTE.match(phrase) or key(phrase) in READ
+            or TASK.match(phrase) or REMIND.match(phrase) or query in LISTS):
+        return True
+    try:
+        return facts.parse(phrase) is not None
+    except ValueError:
+        return True
 
 
 @dataclass(frozen=True)
@@ -41,18 +61,19 @@ class Request:
         return self.url or self.query
 
 
-def route(text):
+def route(text, *, button=False):
     """Only direct input can choose a tool. Never parse a model response."""
     line = text.strip()
     command, _, rest = line.partition(" ")
     command = command.lower()
-    explicit = command in {"/read", "/search", "/news"}
+    explicit = command in WEB_COMMANDS
     if explicit:
         line = rest.strip()
         if not line:
             raise WebError("Укажите поисковый запрос или HTTPS-ссылку после команды.")
-    elif (line.startswith("/") or re.search(r"\b(?:без интернета|не ищи|не гугли|офлайн)\b",
-                                           line, re.I)):
+    if OFFLINE.search(line) or local_only(line):
+        if button or explicit:
+            raise WebError("Это локальная команда или просьба работать без интернета. Введи отдельный поисковый запрос.")
         return None
     link = re.search(r"https?://\S+", line, re.I)
     if link:
@@ -63,14 +84,15 @@ def route(text):
         raise WebError("Пример: /read https://www.python.org/ О чём этот сайт?")
     else:
         prefix = PREFIX.match(line)
-        if not explicit and not prefix and not CURRENT.search(line):
+        if not button and not explicit and not prefix and not CURRENT.search(line):
             return None
         query = line[prefix.end():].strip() if prefix else line
         is_news = command == "/news" or (not explicit and re.search(r"\b(?:новост\w*|news)\b", query, re.I))
         request = Request("news" if is_news else "search", query, explicit=explicit)
     if not request.target() or len(request.query) > 400:
         raise WebError("Нужен непустой запрос до 400 символов.")
-    if SECRET.search(unquote(request.target())):
+    if (SECRET.search(unquote(request.target())) or SECRET.search(unquote(request.query))
+            or facts.SENSITIVE.search(unquote(line))):
         raise WebError("Запрос похож на личные данные или ключ. Уберите их перед отправкой.")
     return request
 
@@ -131,7 +153,9 @@ def format_result(sources, date, summary=""):
 
 
 async def answer(request, model):
+    checkpoint()
     sources = await asyncio.to_thread(collect, request)
+    checkpoint()
     if not sources:
         return ("Не удалось получить подходящие результаты. Поисковик мог ограничить "
                 "доступ. Уточните запрос или используйте /read с прямой HTTPS-ссылкой.")
