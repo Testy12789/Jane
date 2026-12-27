@@ -63,26 +63,35 @@ def speak(job, text):
             Piper.discover().say(text, cancelled=job.cancelled)
 
 
-def dictate(job):
+def dictate(job, device=None):
     with _audio:
         if not job.cancelled.is_set():
-            return _record(job)
+            return _record(job, device=device)
 
 
-def _record(job):
+def listen_turn(job, commands, device=None):
+    with _audio:
+        if not job.cancelled.is_set():
+            return _record(job, commands=commands, continuous=True, device=device)
+
+
+def _record(job, *, commands=False, continuous=False, device=None):
     from jane.llm.chat import voice_engine
     from jane.voice.speech import level, listen
-    recorder, device, stt = voice_engine()
+    recorder, default, stt = voice_engine()
+    device = default if device is None else device
     if job.cancelled.is_set():
         return
-    audio = listen(recorder, device, ready=lambda: job.send("status", "Говорите…"),
-                   cancelled=job.cancelled)
+    prompt = "Говорите, начиная с «Джейн»…" if commands else "Говорите…"
+    audio = listen(recorder, device, ready=lambda: job.send("status", prompt),
+                   cancelled=job.cancelled, meter=lambda peak: job.send("level", peak))
     if job.cancelled.is_set():
         return
     if recorder.reason == "limit":
         raise ValueError("Слишком длинная фраза. Попробуйте короче.")
+    job.send("level", 0.0)
     job.send("status", "Распознаю речь…")
-    result = stt.transcribe(level(audio))
-    if not result:
+    result = stt.transcribe(level(audio), commands=commands)
+    if not result and not continuous:
         raise ValueError("Не расслышала. Нажмите «Диктовка» и повторите.")
     return result

@@ -64,6 +64,8 @@ def plural(number, forms):
 
 
 UNITS = (
+    (604800, ("неделя", "недели", "недель"), {"неделю"}),
+    (86400, ("день", "дня", "дней"), {"сутки", "д"}),
     (3600, ("час", "часа", "часов"), {"ч"}),
     (60, ("минута", "минуты", "минут"), {"мин", "м", "минуту", "минутку"}),
     (1, ("секунда", "секунды", "секунд"), {"с", "сек", "секунду", "секундочку"}),
@@ -77,7 +79,7 @@ def duration_prefix(words):
     """Parse descending units and return unconsumed words for a reminder title."""
     total = Fraction(0)
     index = 0
-    last = 86400
+    last = 604801
     while index < len(words):
         start = index
         if index and words[index] == "и":
@@ -127,13 +129,13 @@ def duration_seconds(text, maximum=86400):
     return seconds
 
 
-def human_duration(seconds):
+def human_duration(seconds, *, accusative=True):
     parts = []
     for scale, forms, _ in UNITS:
         n, seconds = divmod(seconds, scale)
         if n:
             word = plural(n, forms)
-            if n % 10 == 1 and n % 100 != 11 and scale != 3600:
-                word = word[:-1] + "у"
+            if accusative and n % 10 == 1 and n % 100 != 11 and scale in {604800, 60, 1}:
+                word = word[:-1] + ("ю" if scale == 604800 else "у")
             parts.append(f"{n} {word}")
     return " ".join(parts) or "0 секунд"

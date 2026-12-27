@@ -53,7 +53,7 @@ def level(samples):
     return samples * min(4.0, 0.95 / peak)
 
 
-def listen(recorder, device=None, *, ready=None, cancelled=None):
+def listen(recorder, device=None, *, ready=None, cancelled=None, meter=None):
     info = sd.query_devices(device, "input")
     rate = int(info["default_samplerate"])
     size = round(rate * BLOCK / RATE)
@@ -66,6 +66,10 @@ def listen(recorder, device=None, *, ready=None, cancelled=None):
             data, overflow = stream.read(size)
             if overflow:
                 raise RuntimeError("Пропуск звука с микрофона. Повторите запись.")
+            if meter is not None:
+                # Only send an aggregate peak to Tk, never samples from the microphone.
+                peak = float(np.max(np.abs(data), initial=0))
+                meter(max(0.0, min(1.0, peak)))
             yield filt.apply(data[:, 0])[:BLOCK]
 
     with sd.InputStream(device=device, channels=1, samplerate=rate, dtype="float32") as stream:

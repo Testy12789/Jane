@@ -21,6 +21,7 @@ from jane.ui.style import (
     font, panel, label, button, textbox, insert_answer, wave,
 )
 from jane.ui.tasks import TaskBoard
+from jane.ui.conversation import Conversation, Meter
 
 
 DESKTOP_PROMPT = (
@@ -41,6 +42,7 @@ class Jane:
         self.agent = LLManager(self.model, chat.PROMPT + DESKTOP_PROMPT, memory=memory)
         self.job = self.poll_id = self.current = None
         self.recording = False
+        self.device = None
         self.last = ""
         self.timer = tools.Timer()
         self.status = tk.StringVar(value="Enter отправляет вопрос   ·   Shift + Enter добавляет строку")
@@ -61,9 +63,10 @@ class Jane:
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
         brand = panel(side, NAV)
-        brand.pack(fill="x", padx=19, pady=(27, 33))
+        brand.pack(fill="x", padx=19, pady=(20, 19))
         wave(brand).pack(side="left")
         label(brand, "Jane", 21, WHITE, True).pack(side="left", padx=7)
+        self.conversation = Conversation(self, side)
         self.content = panel(root)
         self.content.pack(side="left", fill="both", expand=True)
         self.notice = panel(self.content, "#ffefd2")
@@ -76,7 +79,7 @@ class Jane:
             tab = button(side, name, lambda n=name: self.show(n), NAV, "#c8d1eb", anchor="w")
             tab.pack(fill="x", padx=15, pady=3)
             self.tabs[name] = tab
-        label(side, "ИНСТРУМЕНТЫ", 9, "#a0adcf", True).pack(fill="x", padx=27, pady=(30, 8))
+        label(side, "ИНСТРУМЕНТЫ", 9, "#a0adcf", True).pack(fill="x", padx=27, pady=(18, 8))
         for title, phrase in (("Калькулятор", "Открой калькулятор"),
                               ("Мои файлы", "Открой проводник")):
             button(side, title, lambda p=phrase: self.action(p), NAV, WHITE,
@@ -117,13 +120,15 @@ class Jane:
             self.alert_id = self.root.after(1000, self.check_alerts)
 
     def report(self, kind, exc, tb):
+        if self.conversation.active:
+            self.stop()
         msg = str(exc) if isinstance(exc, (ValueError, sqlite3.Error)) else jobs.failure(exc)
         messagebox.showerror("Jane", msg, parent=self.root)
 
     def show(self, name):
         if self.current == name:
             return
-        if self.recording:
+        if self.recording or self.conversation.active:
             self.stop()
         if self.current:
             self.pages[self.current].pack_forget()
@@ -159,6 +164,7 @@ class Jane:
         bottom = panel(page)
         bottom.pack(side="bottom", fill="x", pady=(12, 0))
         self.cancel = button(bottom, "Стоп", self.stop, PALE, PURPLE)
+        self.meter = Meter(bottom)
         label(bottom, "", 10, DIM, textvariable=self.status).pack(side="left", fill="x", expand=True)
         box = panel(page, WHITE, highlightbackground=BORDER, highlightthickness=1)
         box.pack(side="bottom", fill="x", pady=(14, 0))
@@ -254,7 +260,9 @@ class Jane:
         self.last = text
         self.copy.configure(state="normal")
         self.repeat.configure(state="normal")
-        if self.voice.get():
+        if self.conversation.active:
+            self.conversation.speak(text)
+        elif self.voice.get():
             self.replay()
 
     def copy_last(self):
@@ -268,6 +276,8 @@ class Jane:
             self.work("Читаю вслух…", jobs.speak, (self.last,), lambda _: None)
 
     def action(self, text, action=None):
+        if self.conversation.active or self.recording:
+            self.stop()
         action = action or tools.local_action(text)
         if not action:
             return None
@@ -334,6 +344,9 @@ class Jane:
         if reply is not None:
             self.answer(reply)
             return
+        self.ask(text)
+
+    def ask(self, text):
         messages = self.agent.messages_for(text)
         self.write("", "Jane")
         start = self.log.index("end-1c")
@@ -362,13 +375,15 @@ class Jane:
             self.status.set("Проверьте текст перед отправкой или сохранением.")
             self.draft.focus_set()
 
-        self.work("Подготовка микрофона…", jobs.dictate, (), insert)
+        self.work("Подготовка микрофона…", jobs.dictate, (self.device,), insert)
 
     def work(self, status, function, args, finish):
         self.status.set(status)
         self.job = jobs.Job()
         self.finish = finish
-        self.recording = function is jobs.dictate
+        self.recording = function in (jobs.dictate, jobs.listen_turn)
+        if not self.conversation.active:
+            self.conversation.button.configure(state="disabled")
         for widget in (self.mic, self.internet, self.send_btn, self.repeat, self.to_note):
             widget.configure(state="disabled")
         self.copy.configure(state="disabled")
@@ -379,6 +394,8 @@ class Jane:
     def idle(self):
         self.job = None
         self.recording = False
+        self.meter.hide()
+        self.conversation.button.configure(state="normal")
         self.cancel.pack_forget()
         for widget in (self.mic, self.internet, self.send_btn, self.to_note):
             widget.configure(state="normal")
@@ -387,6 +404,7 @@ class Jane:
         self.status.set("Готова к работе")
 
     def stop(self):
+        self.conversation.end()
         if self.job:
             self.job.cancelled.set()
             self.root.after_cancel(self.poll_id)
@@ -402,12 +420,15 @@ class Jane:
                 break
             if kind == "status":
                 self.status.set(value)
+            elif kind == "level":
+                self.meter.show(value)
             elif kind == "chunk":
                 self.status.set("Печатаю ответ…")
                 self.write(value)
             else:
                 self.idle()
                 if kind == "error":
+                    self.conversation.end("Голосовой режим выключен.")
                     self.write("\n")
                     self.write(value + "\n", "Система")
                 else:
@@ -563,6 +584,8 @@ class Jane:
 
     def timer_dialog(self):
         from tkinter.simpledialog import askinteger
+        if self.conversation.active or self.recording:
+            self.stop()
         if self.timer.remaining() is not None:
             if messagebox.askyesno("Таймер", "Остановить таймер?", parent=self.root):
                 self.timer.stop()
@@ -590,6 +613,8 @@ class Jane:
         self.tick_id = self.root.after(250, self.tick)
 
     def close(self):
+        if self.recording or self.conversation.active:
+            self.stop()
         if not self.discard():
             return
         if self.timer.remaining() and not messagebox.askyesno(

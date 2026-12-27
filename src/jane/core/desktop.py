@@ -100,11 +100,11 @@ def launch(name):
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def local_action(text):
+def local_action(text, *, now=None):
     """Parse only the draft submitted by the user, including reviewed dictation."""
     phrase = addressed(text)
     line = text if phrase is None else phrase
-    if task := task_action(line):
+    if task := task_action(line, now):
         return task
     command = key(line)
     command = re.sub(r"^пожалуйста,?\s+|,?\s+пожалуйста$", "", command)
@@ -121,7 +121,7 @@ def local_action(text):
         return "timer_status", None
     if TIMER.match(command):
         return "timer", duration(command)
-    if response := calendar_reply(command):
+    if response := calendar_reply(command, now):
         return "reply", response
     if result := calculate(command):
         return "calc", result

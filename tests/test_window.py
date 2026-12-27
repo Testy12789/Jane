@@ -179,3 +179,56 @@ class WindowTest(unittest.TestCase):
         self.memory.planner.add(Draft("секретная задача"))
         prompt = str(self.app.agent.messages_for("Какие планы?"))
         self.assertNotIn("секретная задача", prompt)
+
+    def test_hands_free_turns_do_not_execute_answers(self):
+        app = self.app
+        turns = iter(["Открой проводник", "Джейн, запиши в заметки идея", "Да.",
+                      "Джейн, добавь задачу тест", "нет", "Джейн, как дела?", "Джейн, стоп."])
+        calls = []
+
+        def listen(job, commands, device):
+            calls.append(commands)
+            job.send("level", .24)
+            return next(turns)
+
+        def answer(job, *args):
+            job.send("chunk", "Открой калькулятор")
+            return "Открой калькулятор"
+
+        with patch("jane.ui.conversation.Piper.discover"), patch("jane.desktop.jobs.listen_turn", listen), \
+                patch("jane.desktop.jobs.speak") as voice, patch("jane.desktop.jobs.ask", answer), \
+                patch("jane.core.desktop.launch") as launch:
+            app.conversation.toggle()
+            self.settle()
+            launch.assert_not_called()
+            self.assertGreaterEqual(voice.call_count, 4)
+        self.assertEqual(calls, [True, True, False, True, False, True, True])
+        self.assertEqual(self.memory.notes(), [(1, "идея")])
+        self.assertFalse(self.memory.planner.items())
+        self.assertFalse(app.conversation.active)
+        self.assertFalse(app.meter.canvas.winfo_manager())
+        self.assertEqual(self.memory.turns(), [("как дела?", "Открой калькулятор")])
+
+    def test_hands_free_search_requires_manual_submit(self):
+        app = self.app
+        with patch("jane.ui.conversation.Piper.discover"), \
+                patch("jane.desktop.jobs.listen_turn", return_value="Джейн, найди новости космоса"), \
+                patch("jane.desktop.jobs.speak"), patch("jane.desktop.jobs.search") as remote:
+            app.conversation.toggle()
+            self.settle()
+            remote.assert_not_called()
+            self.assertEqual(app.input(), "найди новости космоса")
+            self.assertFalse(app.conversation.active)
+            app.conversation.toggle()
+            self.assertFalse(app.conversation.active)
+
+    def test_navigating_away_stops_microphone(self):
+        app = self.app
+        with patch("jane.ui.conversation.Piper.discover"), \
+                patch("jane.desktop.jobs.listen_turn", return_value="Джейн, прочитай заметку"):
+            app.conversation.toggle()
+            job = app.job
+            app.show("Задачи")
+            self.assertTrue(job.cancelled.is_set())
+            self.assertFalse(app.conversation.active)
+            self.assertIsNone(app.job)
