@@ -406,6 +406,8 @@ class Jane:
             return "Таймер не запущен." if seconds is None else "Осталось " + tools.clock_text(seconds) + "."
         if kind == "calc":
             return value.answer()
+        if kind == "convert":
+            return value.answer(explain=self.preferences.style == "study")
         if kind == "list_tasks":
             return self.memory.planner.summary(value)
         if kind in {"add_task", "remind"}:
@@ -465,8 +467,8 @@ class Jane:
                 return
         elif cmd == "/notes":
             reply = chat.commands(self.memory, text)
-        elif cmd.startswith("/") and cmd != "/calc":
-            raise ValueError("В окне доступны /calc, /get, /remember, /memory, /note, /notes, /search, /news и /read.")
+        elif cmd.startswith("/") and cmd not in {"/calc", "/convert"}:
+            raise ValueError("В окне доступны /calc, /convert, /get, /remember, /memory, /note, /notes, /search, /news и /read.")
         else:
             reply = self.action(text)
         self.clear_draft()

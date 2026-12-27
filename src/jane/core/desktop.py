@@ -13,6 +13,7 @@ import time
 
 from jane.core.phrases import MONTHS, TIME, addressed, key
 from jane.core.calculator import calculate
+from jane.core.units import convert
 from jane.core.planner import task_action
 from jane.core.russian import duration_seconds
 
@@ -27,7 +28,7 @@ DAYS = "понедельник вторник среда четверг пятн
 DAY_OFFSETS = {"позавчера": -2, "вчера": -1, "сегодня": 0, "завтра": 1, "послезавтра": 2}
 CALENDAR = re.compile(
     r"(?:какой|какая|какое|назови|скажи)(?: (вчера|сегодня|завтра|послезавтра|позавчера))? "
-    r"(?:(?:будет|был|была|было) )?(день(?: недели)?|дата|число)"
+    r"(?:(?:будет|был|была|было) )?(день(?: недели)?|дат[ау]|число)"
     r"(?: (вчера|сегодня|завтра|послезавтра|позавчера))?"
 )
 
@@ -46,7 +47,8 @@ def calendar_reply(command, now=None):
     command = re.sub(r"[,.?!]+\s+", " ", command)
     if command in TIME | {"скажи время", "сколько сейчас времени", "который сейчас час"}:
         return now.strftime("Сейчас %H:%M.")
-    if command == "сегодняшняя дата":
+    if command in {"сегодняшняя дата", "скажи сегодняшнюю дату", "назови сегодняшнюю дату",
+                   "какая сейчас дата", "сегодня какое число", "сегодня какая дата"}:
         command = "какая сегодня дата"
     match = CALENDAR.fullmatch(command)
     if match and not (match[1] and match[3]):
@@ -113,9 +115,9 @@ def local_action(text, *, now=None):
     if command in APPS:
         return "launch", APPS[command]
     if command in {"что ты умеешь", "чем ты можешь помочь", "помощь", "твои возможности"}:
-        return "help", ("Я могу отвечать на вопросы, считать, запоминать факты и вести заметки и задачи. "
-                        "Попробуй «Сколько будет 15 процентов от 800?» или «Прочитай последнюю заметку». "
-                        "В окне доступны таймер, калькулятор и файловый менеджер.")
+        return "help", ("Я могу считать, переводить единицы, запоминать факты и вести заметки и задачи. "
+                        "Попробуй «Переведи 72 км/ч в м/с» или «Прочитай последнюю заметку». "
+                        "В окне можно расшифровать запись, поставить таймер и найти другие команды по F1.")
     if command in {"останови таймер", "отмени таймер", "сбрось таймер"}:
         return "stop", None
     if command in {"сколько осталось на таймере", "сколько времени осталось", "покажи таймер",
@@ -125,6 +127,8 @@ def local_action(text, *, now=None):
         return "timer", duration(command)
     if response := calendar_reply(command, now):
         return "reply", response
+    if result := convert(line):
+        return "convert", result
     if result := calculate(command):
         return "calc", result
     if re.match(r"^не (?:надо |нужно )?(откр|запус|включ|став|сохра|запис|удал|добав|напом|устан)", command):

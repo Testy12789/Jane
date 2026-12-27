@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import time
+from jane.core.units import spoken_conversion
 
 VOICE = "ru_RU-irina-medium.onnx"
 
@@ -21,6 +22,8 @@ def data_dir():
 
 def spoken_text(text, limit=440):
     """Keep links, code blocks and long bibliographies on screen only."""
+    if converted := spoken_conversion(text):
+        text = converted
     summary, _, sources = text.partition("\nИсточники · проверено")
     if summary.startswith("Показываю найденные материалы") and sources:
         titles = re.findall(r"^\[\d+\] (.+?) · ", sources, re.MULTILINE)

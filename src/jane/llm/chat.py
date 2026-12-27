@@ -38,6 +38,7 @@ HELP = """Запомни тема = голосовой помощник   или
 /erase          удалить всю память текущего профиля с подтверждением
 /voice          продиктовать вопрос
 /calc пример    вычислить выражение, например /calc (12 + 8) / 5
+/convert 72 км/ч в м/с    перевести величину в другие единицы
 /talk           разговор с обращением «Джейн» до «Джейн, стоп»
 /tts on|off     читать ответы чата вслух или выключить звук
 /repeat         прочитать последний ответ чата ещё раз
@@ -156,7 +157,7 @@ async def respond(line, agent, model, web_mode, *, spoken=False, local=False):
         return previous
     if not local and (action := local_action(line)):
         kind, value = action
-        if kind == "calc":
+        if kind in {"calc", "convert"}:
             return value.answer()
         if kind == "list_tasks":
             return agent.memory.planner.summary(value)
@@ -259,7 +260,7 @@ async def run(memory, model, web_mode="ask", *, speak=False, start_talk=False):
                 continue
             elif local:
                 line = line[7:].strip()
-            elif line.partition(" ")[0].lower() not in {"/read", "/search", "/news", "/calc"}:
+            elif line.partition(" ")[0].lower() not in {"/read", "/search", "/news", "/calc", "/convert"}:
                 result = commands(memory, line)
                 if result is not None:
                     print(result)

@@ -119,7 +119,7 @@ class Session:
                 return self._confirm("timer", value, "Поставить таймер на " + human_duration(value) + "?", line)
             if kind == "stop":
                 return self._confirm("stop", None, "Остановить таймер?", line)
-            if kind == "calc":
+            if kind in {"calc", "convert"}:
                 return Step("say", value.answer(), line)
             if kind in {"timer_status", "list_tasks"}:
                 return Step(kind, value, line)
