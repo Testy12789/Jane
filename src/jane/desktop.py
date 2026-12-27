@@ -12,6 +12,7 @@ from jane.core import desktop as tools
 from jane.core import facts
 from jane.core.context import Memory, normalize
 from jane.core.history import recall
+from jane.core.preferences import Preferences
 from jane.core.planner import stamp, task_action
 from jane.core.russian import human_duration
 from jane.llm import chat, web
@@ -26,6 +27,7 @@ from jane.ui.tasks import TaskBoard
 from jane.ui.conversation import Conversation, Meter
 from jane.ui.history import Archive
 from jane.ui.memory import FactsPanel
+from jane.ui.settings import Settings
 
 
 DESKTOP_PROMPT = (
@@ -46,7 +48,7 @@ class Jane:
         self.agent = LLManager(self.model, chat.PROMPT + DESKTOP_PROMPT, memory=memory)
         self.job = self.poll_id = self.current = None
         self.recording = False
-        self.device = None
+        self.preferences = Preferences.load(memory)
         self.last = ""
         self.timer = tools.Timer()
         self.status = tk.StringVar(value="Enter отправляет вопрос   ·   Shift + Enter добавляет строку")
@@ -78,9 +80,10 @@ class Jane:
         button(self.notice, "Задачи", self.show_alerts, "#ffefd2").pack(side="right")
         self.alert_text = label(self.notice, "", 10, "#743d08", True)
         self.alert_text.pack(side="left", padx=12)
-        for name in ("Диалог", "Задачи", "Заметки", "Память", "История"):
+        for name in ("Диалог", "Задачи", "Заметки", "Память", "История", "Настройки"):
             self.pages[name] = panel(self.content)
             tab = button(side, name, lambda n=name: self.show(n), NAV, "#c8d1eb", anchor="w")
+            tab.configure(pady=5)
             tab.pack(fill="x", padx=15, pady=1)
             self.tabs[name] = tab
         label(side, "ИНСТРУМЕНТЫ", 9, "#a0adcf", True).pack(fill="x", padx=27, pady=(12, 4))
@@ -90,14 +93,15 @@ class Jane:
                    anchor="w").pack(fill="x", padx=15)
         private = str(memory.path) == ":memory:"
         label(side, "Временный сеанс" if private else "Профиль  ·  " + memory.profile,
-              10, "#bfcae8").pack(side="bottom", fill="x", padx=23, pady=23)
+              10, "#bfcae8").pack(side="bottom", fill="x", padx=23, pady=11)
         self.timer_btn = button(side, "Таймер", self.timer_dialog, NAV_ON, MINT)
-        self.timer_btn.pack(fill="x", padx=15, pady=12)
+        self.timer_btn.pack(fill="x", padx=15, pady=(5, 8))
         self.build_chat()
         self.tasks = TaskBoard(self.pages["Задачи"], self.heading("Задачи"), memory.planner)
         self.facts_panel = FactsPanel(self, self.pages["Память"], self.heading("Память"))
         self.build_notes()
         self.build_history()
+        self.settings = Settings(self, self.pages["Настройки"], self.heading("Настройки"))
         self.show("Диалог")
         if self.memory.chats.current is not None:
             self.status.set("Продолжается последний диалог. Для другой темы нажми «+ Новый».")
@@ -136,7 +140,7 @@ class Jane:
     def show(self, name):
         if self.current == name:
             return
-        if self.recording or self.conversation.active:
+        if self.recording or self.conversation.active or self.settings.running:
             self.stop()
         if self.current:
             self.pages[self.current].pack_forget()
@@ -152,7 +156,7 @@ class Jane:
             self.tasks.refresh()
         elif name == "Память":
             self.facts_panel.refresh()
-        else:
+        elif name == "История":
             self.history()
 
     def heading(self, name):
@@ -285,7 +289,7 @@ class Jane:
 
     def replay(self):
         if self.last and not self.job:
-            self.work("Читаю вслух…", jobs.speak, (self.last,), lambda _: None)
+            self.work("Читаю вслух…", jobs.speak, (self.last, self.preferences), lambda _: None)
 
     def action(self, text, action=None):
         if self.conversation.active or self.recording:
@@ -377,6 +381,8 @@ class Jane:
             self.answer(previous)
             return
         messages = self.agent.messages_for(text)
+        if instruction := self.preferences.instruction(spoken=self.conversation.active):
+            messages[0]["content"] += "\n" + instruction
         self.write("", "Jane")
         start = self.log.index("end-1c")
 
@@ -404,14 +410,14 @@ class Jane:
             self.status.set("Проверьте текст перед отправкой или сохранением.")
             self.draft.focus_set()
 
-        self.work("Подготовка микрофона…", jobs.dictate, (self.device,), insert)
+        self.work("Подготовка микрофона…", jobs.dictate, (self.preferences,), insert)
 
     def work(self, status, function, args, finish):
         self.new_btn.configure(state="disabled")
         self.status.set(status)
         self.job = jobs.Job()
         self.finish = finish
-        self.recording = function in (jobs.dictate, jobs.listen_turn)
+        self.recording = function in (jobs.dictate, jobs.listen_turn, jobs.check_input)
         if not self.conversation.active:
             self.conversation.button.configure(state="disabled")
         for widget in (self.mic, self.internet, self.send_btn, self.repeat, self.to_note):
@@ -440,6 +446,9 @@ class Jane:
             self.job.cancelled.set()
             self.root.after_cancel(self.poll_id)
             self.idle()
+            if self.settings.running:
+                self.settings.end()
+                return
             self.write("\n")
             self.write("Остановлено.\n", "Система")
 
@@ -452,12 +461,17 @@ class Jane:
             if kind == "status":
                 self.status.set(value)
             elif kind == "level":
-                self.meter.show(value)
+                (self.settings.meter if self.settings.running else self.meter).show(value)
             elif kind == "chunk":
                 self.status.set("Печатаю ответ…")
                 self.write(value)
             else:
                 self.idle()
+                if self.settings.running:
+                    self.settings.end(value if kind == "error" else "")
+                    if kind == "done":
+                        self.finish(value)
+                    return
                 if kind == "error":
                     self.conversation.end("Голосовой режим выключен.")
                     self.write("\n")

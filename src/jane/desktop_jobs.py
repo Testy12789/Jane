@@ -1,10 +1,15 @@
 """Slow operations execute off Tk's thread. Events carry no widget references."""
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from http.client import HTTPConnection, HTTPException
+import json
+import os
+from pathlib import Path
 from queue import SimpleQueue
 from threading import Event, Lock, Thread
 
+from jane.core.preferences import Preferences
 from jane.llm import web
 from jane.llm.manager import local_chat
 from jane.voice.tts import Piper
@@ -57,10 +62,56 @@ def search(job, model, request):
     return asyncio.run(web.answer(request, model))
 
 
-def speak(job, text):
+def speak(job, text, options=Preferences()):
     with _audio:
         if not job.cancelled.is_set():
-            Piper.discover().say(text, cancelled=job.cancelled)
+            Piper.discover().say(text, cancelled=job.cancelled,
+                                 speed=options.speed, volume=options.volume)
+
+
+def input_devices(job):
+    from jane.voice.devices import inputs
+    with _audio:
+        if not job.cancelled.is_set():
+            return inputs()
+
+
+def check_input(job, options):
+    from jane.voice.devices import check_signal, resolve
+    with _audio:
+        if not job.cancelled.is_set():
+            device = resolve(options.microphone)
+            if not job.cancelled.is_set():
+                return check_signal(device, job.cancelled, lambda peak: job.send("level", peak))
+
+
+def diagnostics(job, model):
+    """Local file and Ollama inventory only. Never load a model or capture sound."""
+    client = HTTPConnection("127.0.0.1", 11434, timeout=3)
+    name = model.partition("/")[2]
+    try:
+        client.request("GET", "/api/tags")
+        response = client.getresponse()
+        if response.status != 200:
+            raise ValueError
+        data = json.loads(response.read(1024 * 1024))
+        names = {item.get("name") for item in data["models"]}
+        status = "установлена" if {name, name + ":latest"} & names else "не найдена"
+    except (HTTPException, OSError, TypeError, KeyError, AttributeError, ValueError):
+        status = "нет связи с Ollama"
+    finally:
+        client.close()
+    try:
+        piper = Piper.discover()
+        voice = "установлен" if piper.executable.is_file() else "не найден"
+    except (OSError, RuntimeError):
+        voice = "проверь установку"
+    path = os.getenv("JANE_MODEL", "")
+    if path and Path(path).is_absolute():
+        stt = "файлы найдены" if all((Path(path)/f).is_file() for f in ("model.bin", "config.json")) else "нет модели"
+    else:
+        stt = "проверка при диктовке"
+    return f"{name} — {status}. Whisper — {stt}. Piper — {voice}."
 
 
 def dictate(job, device=None):
@@ -79,7 +130,12 @@ def _record(job, *, commands=False, continuous=False, device=None):
     from jane.llm.chat import voice_engine
     from jane.voice.speech import level, listen
     recorder, default, stt = voice_engine()
-    device = default if device is None else device
+    if isinstance(device, Preferences):
+        from jane.voice.devices import resolve
+        recorder = replace(recorder, pause_seconds=device.pause_ms / 1000)
+        device = resolve(device.microphone, default)
+    elif device is None:
+        device = default
     if job.cancelled.is_set():
         return
     prompt = "Говорите, начиная с «Джейн»…" if commands else "Говорите…"

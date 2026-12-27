@@ -282,3 +282,55 @@ class WindowTest(unittest.TestCase):
             self.assertTrue(job.cancelled.is_set())
             self.assertFalse(app.conversation.active)
             self.assertIsNone(app.job)
+
+    def test_preview_uses_unsaved_values_and_profile_save_is_explicit(self):
+        app = self.app
+        app.show("Настройки")
+        panel = app.settings
+        mic = '["API", "Вход"]'
+        with patch("jane.desktop.jobs.input_devices", return_value=[(mic, "Вход", 3)]), \
+                patch("jane.desktop.jobs.speak") as voice, patch("jane.desktop.jobs.check_input") as check:
+            panel.scan.invoke()
+            self.settle()
+            panel.mic.current(1)
+            panel.mode.current(2)
+            panel.speed.set(120)
+            panel.play.invoke()
+            self.settle()
+            self.assertEqual(voice.call_args.args[2].speed, 120)
+            self.assertEqual(app.preferences.speed, 100)
+            check.assert_not_called()
+            panel.save_btn.invoke()
+            self.assertEqual(app.preferences.microphone, mic)
+            self.assertEqual(app.preferences.speed, 120)
+            self.assertEqual(app.preferences.style, "study")
+        app.show("Диалог")
+        with patch("jane.desktop.jobs.ask", return_value="Дано") as ask:
+            app.draft.insert("end", "Объясни инерцию")
+            app.send()
+            self.settle()
+            prompt = ask.call_args.args[2][0]["content"]
+            self.assertIn("старших классов", prompt)
+            self.assertNotIn("Вход", prompt)
+
+    def test_mic_test_stops_on_navigation_and_keeps_chat_clean(self):
+        app = self.app
+        app.show("Настройки")
+        with patch("jane.desktop.jobs.check_input", return_value="Готово"):
+            app.settings.test.invoke()
+            job = app.job
+            self.assertTrue(app.recording)
+            app.show("Память")
+            self.assertTrue(job.cancelled.is_set())
+            self.assertFalse(app.settings.running)
+            self.assertIsNone(app.job)
+            self.assertFalse(app.log.get("1.0", "end").strip())
+
+    def test_probe_failure_is_local_to_settings(self):
+        app = self.app
+        app.show("Настройки")
+        with patch("jane.desktop.jobs.diagnostics", side_effect=ValueError("ошибка теста")):
+            app.settings.probe.invoke()
+            self.settle()
+            self.assertIn("ошибка теста", app.settings.message.get())
+            self.assertFalse(app.log.get("1.0", "end").strip())

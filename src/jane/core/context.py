@@ -33,6 +33,9 @@ class Memory:
         self.db = sqlite3.connect(self.path, timeout=5)
         self.db.executescript("""
             PRAGMA secure_delete=ON;
+            CREATE TABLE IF NOT EXISTS preferences (
+                profile TEXT PRIMARY KEY, data TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS facts (
                 profile TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL,
                 PRIMARY KEY(profile, name)
@@ -157,6 +160,7 @@ class Memory:
             self.db.execute("DELETE FROM turns WHERE profile=?", (self.profile,))
             self.db.execute("DELETE FROM conversations WHERE profile=?", (self.profile,))
             if include_facts:
+                self.db.execute("DELETE FROM preferences WHERE profile=?", (self.profile,))
                 self.db.execute("DELETE FROM tasks WHERE profile=?", (self.profile,))
                 self.db.execute("DELETE FROM notes WHERE profile=?", (self.profile,))
                 self.db.execute("DELETE FROM facts WHERE profile=?", (self.profile,))

@@ -75,12 +75,14 @@ class Piper:
             raise OutputError("Проверьте файл настроек голоса .onnx.json.") from exc
         return cls(Path(binary), model, rate)
 
-    def synthesize(self, text):
+    def synthesize(self, text, *, speed=100):
         """Return mono signed 16-bit little-endian PCM without playing it."""
+        if type(speed) is not int or not 75 <= speed <= 140:
+            raise ValueError("Скорость речи должна быть от 75 до 140 процентов.")
         try:
             result = subprocess.run(
                 [str(self.executable), "-m", str(self.model), "--output-raw",
-                 "--sentence-silence", "0.16"],
+                 "--sentence-silence", "0.16", "--length-scale", f"{100/speed:.5f}"],
                 input=(spoken_text(text) + "\n").encode("utf-8"),
                 env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
                 capture_output=True, check=True, timeout=45,
@@ -92,12 +94,16 @@ class Piper:
             raise OutputError("Синтезатор не вернул звуковые данные.")
         return result.stdout
 
-    def say(self, text, *, cancelled=None):
+    def say(self, text, *, cancelled=None, speed=100, volume=75):
         import numpy as np
         import sounddevice as sd
         from scipy.signal import resample_poly
 
-        pcm = self.synthesize(text)
+        if type(volume) is not int or not 10 <= volume <= 100:
+            raise ValueError("Громкость должна быть от 10 до 100 процентов.")
+        if cancelled is not None and cancelled.is_set():
+            return
+        pcm = self.synthesize(text, speed=speed)
         if cancelled is not None and cancelled.is_set():
             return
         try:
@@ -108,7 +114,7 @@ class Piper:
                 samples = resample_poly(samples, rate // factor, self.rate // factor)
             # Finish playback before the next microphone stream is opened.
             with sd.OutputStream(channels=1, samplerate=rate, dtype="float32") as output:
-                samples = np.clip(samples * 0.75, -1, 1)
+                samples = np.clip(samples * (volume / 100), -1, 1)
                 step = len(samples) if cancelled is None else rate // 10
                 for start in range(0, len(samples), step):
                     if cancelled is not None and cancelled.is_set():

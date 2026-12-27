@@ -89,10 +89,10 @@ class Conversation:
             self.end("Микрофон выключен.")
             return
         waiting = self.session.waiting_for_name
-        a.work("Подготовка микрофона…", jobs.listen_turn, (waiting, a.device), self.process)
+        a.work("Подготовка микрофона…", jobs.listen_turn, (waiting, a.preferences), self.process)
 
     def speak(self, text):
-        self.app.work("Читаю вслух…", jobs.speak, (text,), self.listen)
+        self.app.work("Читаю вслух…", jobs.speak, (text, self.app.preferences), self.listen)
 
     def process(self, transcript):
         if not self.active:
@@ -110,7 +110,7 @@ class Conversation:
             self.end("Микрофон выключен. Проверь текст в поле ввода.")
             a.insert_example(step.heard)
             a.write(value + "\n", "Jane")
-            a.work("Читаю вслух…", jobs.speak, (value,), lambda _: None)
+            a.work("Читаю вслух…", jobs.speak, (value, a.preferences), lambda _: None)
         elif kind == "ask":
             a.ask(value)
         elif kind == "say":
