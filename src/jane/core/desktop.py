@@ -1,7 +1,7 @@
 """Fixed local actions. Never interpret model output as a system command."""
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 import math
 import os
 from pathlib import Path
@@ -11,7 +11,9 @@ import subprocess
 import sys
 import time
 
-from jane.voice.dialogue import MONTHS, TIME, addressed, key
+from jane.core.phrases import MONTHS, TIME, addressed, key
+from jane.core.calculator import calculate
+from jane.core.russian import duration_seconds
 
 APPS = {
     "открой калькулятор": "Калькулятор",
@@ -19,20 +21,36 @@ APPS = {
     "открой проводник": "Файловый менеджер",
     "открой файловый менеджер": "Файловый менеджер",
 }
-TIMER = re.compile(
-    r"(?:(?:поставь|установи|запусти) )?таймер(?: на)? ([0-9]{1,4}) "
-    r"(с|сек|секунд[уы]?|мин|минут[уы]?|ч|час|часа|часов)"
+TIMER = re.compile(r"^(?:(?:(?:поставь|установи|запусти|включи) )?таймер(?: на)?|засеки)(?: |$)")
+DAYS = "понедельник вторник среда четверг пятница суббота воскресенье".split()
+DAY_OFFSETS = {"позавчера": -2, "вчера": -1, "сегодня": 0, "завтра": 1, "послезавтра": 2}
+CALENDAR = re.compile(
+    r"(?:какой|какая|какое|назови|скажи)(?: (вчера|сегодня|завтра|послезавтра|позавчера))? "
+    r"(?:(?:будет|был|была|было) )?(день(?: недели)?|дата|число)"
+    r"(?: (вчера|сегодня|завтра|послезавтра|позавчера))?"
 )
 
 
 def duration(phrase):
-    match = TIMER.fullmatch(phrase)
+    match = TIMER.match(phrase)
     if not match:
-        raise ValueError("Например, «Таймер на 5 минут». Укажите число цифрами.")
-    seconds = int(match[1]) * {"с": 1, "м": 60, "ч": 3600}[match[2][0]]
-    if not 1 <= seconds <= 86400:
-        raise ValueError("Задайте время от одной секунды до 24 часов.")
-    return seconds
+        raise ValueError("Пример — «таймер на пять минут».")
+    return duration_seconds(phrase[match.end():])
+
+
+def calendar_reply(command, now=None):
+    now = now or datetime.now()
+    command = re.sub(r"[,.?!]+\s+", " ", command)
+    if command in TIME | {"скажи время", "сколько сейчас времени", "который сейчас час"}:
+        return now.strftime("Сейчас %H:%M.")
+    if command == "сегодняшняя дата":
+        command = "какая сегодня дата"
+    match = CALENDAR.fullmatch(command)
+    if match and not (match[1] and match[3]):
+        relative = match[1] or match[3] or "сегодня"
+        day = now + timedelta(days=DAY_OFFSETS[relative])
+        return (f"{relative.capitalize()} {DAYS[day.weekday()]}, "
+                f"{day.day} {MONTHS[day.month - 1]} {day.year} года.")
 
 
 @dataclass
@@ -85,17 +103,26 @@ def local_action(text):
     """Parse only the draft submitted by the user, including reviewed dictation."""
     phrase = addressed(text)
     command = key(text if phrase is None else phrase)
+    command = re.sub(r"^пожалуйста,?\s+|,?\s+пожалуйста$", "", command)
     if command in APPS:
         return "launch", APPS[command]
+    if command in {"что ты умеешь", "чем ты можешь помочь", "помощь", "твои возможности"}:
+        return "help", ("Я могу отвечать на вопросы, считать, запоминать факты и вести заметки. "
+                        "Попробуй «Сколько будет 15 процентов от 800?» или «Прочитай последнюю заметку». "
+                        "В окне доступны таймер, калькулятор и файловый менеджер.")
     if command in {"останови таймер", "отмени таймер", "сбрось таймер"}:
         return "stop", None
-    if re.match(r"^(?:(?:поставь|установи|запусти) )?таймер\b", command):
+    if command in {"сколько осталось на таймере", "сколько времени осталось", "покажи таймер",
+                   "сколько осталось до конца таймера", "статус таймера"}:
+        return "timer_status", None
+    if TIMER.match(command):
         return "timer", duration(command)
-    if command in TIME:
-        return "reply", datetime.now().strftime("Сейчас %H:%M.")
-    if command in {"какая сегодня дата", "какое сегодня число", "сегодняшняя дата"}:
-        today = datetime.now()
-        return "reply", f"Сегодня {today.day} {MONTHS[today.month - 1]} {today.year} года."
+    if response := calendar_reply(command):
+        return "reply", response
+    if result := calculate(command):
+        return "calc", result
+    if re.match(r"^не (?:надо |нужно )?(откр|запус|включ|став|сохра|запис|удал|добав|напом|устан)", command):
+        return "reply", "Хорошо, ничего не меняю."
     if re.match(r"^(открой|запусти|выполни|удали|выключи|перезагрузи)\b", command):
         return "reply", "Я могу открыть калькулятор или файловый менеджер. Другие системные команды недоступны."
     return None

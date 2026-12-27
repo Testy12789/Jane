@@ -1,33 +1,8 @@
 """A foreground, turn-based voice session. No background microphone thread."""
 
-import re
-from datetime import datetime
-
-from jane.core.context import normalize
+from jane.core.phrases import NOTE, READ, STOP, addressed, key
+from jane.core.desktop import calendar_reply
 from jane.voice.tts import spoken_text
-
-NAME = re.compile(r"^(джейн|jane|джин)(?=$|[\s,.:;!?…—-])[\s,.:;!?…—-]*", re.I)
-NOTE = re.compile(r"^(?:запиши|сохрани|добавь|создай)(?: в заметк[ие]| заметку)(?=$|[\s,.:!?—-])[\s,.:!?—-]*", re.I)
-READ = {"прочитай последнюю заметку", "последняя заметка", "прочитай заметку"}
-STOP = {"стоп", "выход", "хватит", "закончи разговор", "остановись"}
-TIME = {"сколько времени", "который час", "сколько сейчас времени"}
-MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
-
-
-def key(text):
-    return normalize(text or "").strip(" .,!?:;…—-")
-
-
-def addressed(text):
-    text = (text or "").strip()
-    match = NAME.match(text)
-    if not match:
-        return None
-    line = text[match.end():]
-    # Whisper sometimes hears «Джин». Allow that only for fixed local phrases.
-    if match[1].casefold() == "джин" and not (NOTE.match(line) or key(line) in READ | STOP | TIME):
-        return None
-    return line
 
 
 def save_note(memory, body, capture, say):
@@ -47,11 +22,11 @@ def save_note(memory, body, capture, say):
         say("Отменено.")
 
 
-async def talk(memory, capture, say, answer):
+async def talk(memory, capture, say, answer, *, listen_command=None):
     """Only one unaddressed turn after the name alone or a confirmation prompt."""
     misses = 0
     while misses < 3:
-        line = addressed(capture())
+        line = addressed((listen_command or capture)())
         if line == "":
             say("Слушаю.")
             follow = capture()
@@ -75,11 +50,8 @@ async def talk(memory, capture, say, answer):
             say("Последняя заметка. " + notes[0][1] if notes else "Заметок пока нет.")
         elif "заметк" in command or line.startswith("/"):
             say("Для записи скажи «Джейн, запиши в заметки» и текст. Остальные команды доступны с клавиатуры.")
-        elif command in TIME:
-            say(datetime.now().strftime("Сейчас %H:%M."))
-        elif command in {"какая сегодня дата", "какое сегодня число"}:
-            today = datetime.now()
-            say(f"Сегодня {today.day} {MONTHS[today.month - 1]} {today.year} года.")
+        elif response := calendar_reply(command):
+            say(response)
         else:
             say(await answer(line))
     print("Три раза не услышала обращение.")

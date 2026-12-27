@@ -8,6 +8,9 @@ import sys
 import ctranslate2
 from faster_whisper import WhisperModel
 
+COMMAND_WORDS = ("Джейн. Открой калькулятор или проводник. Заметки, задачи, напоминания. "
+                 "Поставь таймер. Посчитай. Стоп.")
+
 
 def clean_text(text):
     text = " ".join(text.split())
@@ -47,21 +50,22 @@ class STT:
         if device == "cuda":
             add_cuda_paths()
 
-    def _decode(self, audio):
+    def _decode(self, audio, commands):
         if self.model is None:
             precision = "int8_float16" if self.device == "cuda" else "int8"
             self.model = WhisperModel(self.name, device=self.device, compute_type=precision)
         segments, _ = self.model.transcribe(
             audio, language=self.lang, beam_size=self.beam_size, temperature=0.0,
             vad_filter=False, condition_on_previous_text=False,
+            hotwords=COMMAND_WORDS if commands and self.lang == "ru" else None,
         )
         return clean_text(" ".join(part.text for part in segments))
 
-    def transcribe(self, audio):
+    def transcribe(self, audio, *, commands=False):
         if not len(audio):
             return ""
         try:
-            return self._decode(audio)
+            return self._decode(audio, commands)
         except (RuntimeError, ValueError, OSError) as exc:
             if not self.auto or self.device != "cuda":
                 raise
@@ -72,4 +76,4 @@ class STT:
             print(f"Не удалось использовать GPU ({exc}). Перехожу на CPU.", file=sys.stderr)
         self.model = None
         self.device = "cpu"
-        return self._decode(audio)
+        return self._decode(audio, commands)

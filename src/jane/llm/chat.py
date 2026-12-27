@@ -10,6 +10,7 @@ import sqlite3
 import yaml
 
 from jane.core.context import Memory, normalize
+from jane.core.desktop import local_action
 from jane.llm.manager import LLManager
 from jane.llm import web
 from jane.voice.dialogue import talk
@@ -30,6 +31,7 @@ HELP = """Запомни тема = голосовой помощник   или
 /clear          удалить диалоги, оставив факты
 /erase          удалить всю память текущего профиля с подтверждением
 /voice          продиктовать вопрос
+/calc пример    вычислить выражение, например /calc (12 + 8) / 5
 /talk           разговор с обращением «Джейн» до «Джейн, стоп»
 /tts on|off     читать ответы чата вслух или выключить звук
 /repeat         прочитать последний ответ чата ещё раз
@@ -104,14 +106,14 @@ def voice_engine():
     return Recorder(detector(cfg["vad"]), **cfg["audio"]), mic, STT(**cfg["stt"])
 
 
-def capture():
+def capture(*, commands=False):
     from jane.voice.speech import level, listen
     recorder, mic, stt = voice_engine()
     audio = listen(recorder, mic)
     if recorder.reason == "limit":
         print("Слишком длинная фраза. Попробуйте сказать короче.")
         return None
-    return stt.transcribe(level(audio))
+    return stt.transcribe(level(audio), commands=commands)
 
 
 def dictate():
@@ -125,6 +127,13 @@ def dictate():
 
 
 async def respond(line, agent, model, web_mode, *, spoken=False, local=False):
+    if not local and (action := local_action(line)):
+        kind, value = action
+        if kind == "calc":
+            return value.answer()
+        if kind in {"reply", "help"}:
+            return value
+        return "Управление таймером и запуск программ доступны в окне Jane."
     if web_mode == "off" and line.partition(" ")[0].lower() in {"/read", "/search", "/news"}:
         return "Интернет отключён. Включить: /web ask"
     request = None if local or web_mode == "off" else web.route(line)
@@ -145,7 +154,10 @@ async def run(memory, model, web_mode="ask", *, speak=False, start_talk=False):
     speaker = Speaker(speak)
 
     async def voice_answer(line):
-        return await respond(line, agent, model, web_mode, spoken=True)
+        try:
+            return await respond(line, agent, model, web_mode, spoken=True)
+        except ValueError as exc:
+            return str(exc)
 
     print(f"Jane • {memory.profile} • {memory.path}")
     print("Факты, заметки и диалоги сохраняются локально." if memory.path != ":memory:"
@@ -171,7 +183,7 @@ async def run(memory, model, web_mode="ask", *, speak=False, start_talk=False):
 
                 try:
                     print("Голосовой режим. Начните с «Джейн». Для выхода скажите «Джейн, стоп» или нажмите Ctrl+C.")
-                    await talk(memory, capture, say, voice_answer)
+                    await talk(memory, capture, say, voice_answer, listen_command=lambda: capture(commands=True))
                 except KeyboardInterrupt:
                     print()
                 finally:
@@ -209,7 +221,7 @@ async def run(memory, model, web_mode="ask", *, speak=False, start_talk=False):
                 continue
             elif local:
                 line = line[7:].strip()
-            elif line.partition(" ")[0].lower() not in {"/read", "/search", "/news"}:
+            elif line.partition(" ")[0].lower() not in {"/read", "/search", "/news", "/calc"}:
                 result = commands(memory, line)
                 if result is not None:
                     print(result)

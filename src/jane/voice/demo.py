@@ -35,7 +35,7 @@ async def demo():
         data = InputFilter(voice.rate).apply(samples)
         data = np.pad(data, (3 * BLOCK, 10 * BLOCK))
         audio = recorder.capture(data[i:i + BLOCK] for i in range(0, len(data), BLOCK))
-        text = stt.transcribe(level(audio))
+        text = stt.transcribe(level(audio), commands=phrase.startswith("Джейн"))
         print(f"Фраза     {phrase}\nWhisper   {text}", flush=True)
         return text
 

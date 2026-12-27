@@ -28,6 +28,11 @@ def spoken_text(text, limit=440):
     summary = re.sub(r"\x60{3}.*?(?:\x60{3}|$)", " Код на экране. ", summary, flags=re.S)
     summary = re.sub(r"\[([^\]]+)\]\(https?://[^)]+\)", r"\1", summary)
     summary = re.sub(r"(?:https?://|www\.)\S+|\[\d+\]", "", summary, flags=re.I)
+    if re.fullmatch(r"[^=\n]+[=≈]\s*[-\d,]+…?", summary):
+        for symbol, word in (("×", "умножить на"), ("÷", "разделить на"),
+                             ("+", "плюс"), ("-", "минус"), ("^", "в степени"),
+                             ("=", "равно"), ("≈", "приблизительно равно")):
+            summary = summary.replace(symbol, " " + word + " ")
     summary = re.sub(r"[\x60*_#<>|~\[\]]", " ", summary)
     summary = re.sub(r"\bJane\b", "Джейн", summary, flags=re.I)
     summary = re.sub(r"\bИИ\b", "искусственный интеллект", summary)

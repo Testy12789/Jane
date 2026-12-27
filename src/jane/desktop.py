@@ -12,9 +12,10 @@ from tkinter import messagebox
 from jane import desktop_jobs as jobs
 from jane.core import desktop as tools
 from jane.core.context import Memory, normalize
+from jane.core.russian import human_duration
 from jane.llm import chat, web
 from jane.llm.manager import LLManager
-from jane.voice.dialogue import NOTE, READ, addressed, key
+from jane.core.phrases import NOTE, READ, addressed, key
 
 NAV = "#18213b"
 NAV_ON = "#303d62"
@@ -302,6 +303,11 @@ class Jane:
             return "Запуск отменён."
         if kind == "timer":
             return self.set_timer(value)
+        if kind == "timer_status":
+            seconds = self.timer.remaining()
+            return "Таймер не запущен." if seconds is None else "Осталось " + tools.clock_text(seconds) + "."
+        if kind == "calc":
+            return value.answer()
         if kind == "stop":
             self.timer.stop()
             return "Таймер выключен."
@@ -334,8 +340,8 @@ class Jane:
             reply = latest[0][1] if latest else "Заметок пока нет."
         elif cmd in {"/get", "напомни", "/remember", "запомни", "/memory", "/notes"}:
             reply = chat.commands(self.memory, text)
-        elif cmd.startswith("/"):
-            raise ValueError("В окне доступны /get, /remember, /memory, /note, /notes, /search, /news и /read.")
+        elif cmd.startswith("/") and cmd != "/calc":
+            raise ValueError("В окне доступны /calc, /get, /remember, /memory, /note, /notes, /search, /news и /read.")
         else:
             reply = self.action(text)
         self.clear_draft()
@@ -586,7 +592,7 @@ class Jane:
                 "Таймер", "Заменить работающий таймер?", parent=self.root):
             return "Оставила прежний таймер."
         self.timer.start(seconds)
-        return "Таймер запущен на " + tools.clock_text(seconds) + "."
+        return "Таймер запущен на " + human_duration(seconds) + "."
 
     def tick(self):
         left = self.timer.remaining()
