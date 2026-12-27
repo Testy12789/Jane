@@ -101,6 +101,38 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(self.memory.turns(), [])
         self.assertEqual(self.memory.notes(), [(1, "задача")])
 
+    def test_switch_search_rename_and_remove_one_chat(self):
+        app = self.app
+        self.memory.save_turn("Какую тему взять?", "Школьный проект")
+        n = self.memory.chats.current
+        app.new_chat()
+        self.memory.save_turn("Другая тема", "отдельно")
+        app.show("История")
+        app.query.set("школьный")
+        self.assertIn("проект", app.archive.get("1.0", "end"))
+        with patch("tkinter.simpledialog.askstring", return_value="Защита"):
+            app.browser.rename()
+        app.browser.resume()
+        self.assertEqual(self.memory.chats.current, n)
+        self.assertEqual(app.last, "Школьный проект")
+        self.assertNotIn("отдельно", app.log.get("1.0", "end"))
+        app.show("История")
+        with patch("tkinter.messagebox.askyesno", return_value=True):
+            app.browser.drop()
+        self.assertEqual(len(self.memory.chats.list()), 1)
+        self.assertIsNone(self.memory.chats.current)
+        self.assertEqual(app.last, "")
+
+    def test_switch_preserves_unsubmitted_draft_on_cancel(self):
+        app = self.app
+        self.memory.save_turn("старый вопрос", "ответ")
+        n = self.memory.chats.current
+        app.draft.insert("end", "Мой черновик")
+        with patch("tkinter.messagebox.askyesno", return_value=False):
+            app.new_btn.invoke()
+        self.assertEqual(app.input(), "Мой черновик")
+        self.assertEqual(self.memory.chats.current, n)
+
     def test_review_dictation_and_manage_note(self):
         app = self.app
         with patch("jane.desktop.jobs.dictate", return_value="Проверить микрофон"):

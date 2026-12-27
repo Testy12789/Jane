@@ -10,6 +10,7 @@ from tkinter import messagebox
 from jane import desktop_jobs as jobs
 from jane.core import desktop as tools
 from jane.core.context import Memory, normalize
+from jane.core.history import recall
 from jane.core.planner import stamp, task_action
 from jane.core.russian import human_duration
 from jane.llm import chat, web
@@ -22,6 +23,7 @@ from jane.ui.style import (
 )
 from jane.ui.tasks import TaskBoard
 from jane.ui.conversation import Conversation, Meter
+from jane.ui.history import Archive
 
 
 DESKTOP_PROMPT = (
@@ -94,6 +96,9 @@ class Jane:
         self.build_notes()
         self.build_history()
         self.show("Диалог")
+        if self.memory.chats.current is not None:
+            self.status.set("Продолжается последний диалог. Для другой темы нажми «+ Новый».")
+        root.bind("<Control-n>", lambda e: self.new_chat())
         root.bind("<Control-Return>", self.shortcut)
         root.bind("<Escape>", lambda e: self.stop())
         self.tick()
@@ -154,6 +159,8 @@ class Jane:
     def build_chat(self):
         page = self.pages["Диалог"]
         head = self.heading("Диалог")
+        self.new_btn = button(head, "+ Новый", self.new_chat, PALE, PURPLE)
+        self.new_btn.pack(side="left", padx=12)
         tk.Checkbutton(head, text="Читать вслух", variable=self.voice, bg=PAPER,
                        activebackground=PAPER, fg=INK, font=font(10), cursor="hand2"
                        ).pack(side="right")
@@ -347,6 +354,10 @@ class Jane:
         self.ask(text)
 
     def ask(self, text):
+        previous = recall(self.memory, text)
+        if previous is not None:
+            self.answer(previous)
+            return
         messages = self.agent.messages_for(text)
         self.write("", "Jane")
         start = self.log.index("end-1c")
@@ -378,6 +389,7 @@ class Jane:
         self.work("Подготовка микрофона…", jobs.dictate, (self.device,), insert)
 
     def work(self, status, function, args, finish):
+        self.new_btn.configure(state="disabled")
         self.status.set(status)
         self.job = jobs.Job()
         self.finish = finish
@@ -392,6 +404,7 @@ class Jane:
         self.poll_id = self.root.after(35, self.poll)
 
     def idle(self):
+        self.new_btn.configure(state="normal")
         self.job = None
         self.recording = False
         self.meter.hide()
@@ -538,49 +551,63 @@ class Jane:
             self.open_note(None, force=True)
 
     def build_history(self):
-        page = self.pages["История"]
-        head = self.heading("История")
-        button(head, "Очистить", self.clear_history, WHITE, "#a83246").pack(side="right")
-        label(page, "Последние 30 диалогов с моделью. Поиск по всей истории профиля.",
-              10, DIM).pack(anchor="w", pady=(0, 10))
-        self.query = tk.StringVar()
-        self.query.trace_add("write", lambda *_: self.history())
-        tk.Entry(page, font=font(), textvariable=self.query, bg=WHITE, fg=INK,
-                 bd=0).pack(fill="x", ipady=8, pady=(0, 14))
-        self.archive = textbox(page, width=25, height=5)
-        scroll = tk.Scrollbar(page, command=self.archive.yview)
-        scroll.pack(side="right", fill="y")
-        self.archive.configure(yscrollcommand=scroll.set)
-        self.archive.pack(fill="both", expand=True)
-        self.archive.tag_configure("role", foreground=PURPLE, font=font(10, True))
+        self.browser = Archive(self, self.pages["История"], self.heading("История"))
+        self.query, self.archive = self.browser.query, self.browser.preview
 
     def history(self):
-        query = self.query.get().strip()
-        pairs = self.memory.search(query) if query else self.memory.turns(30)
-        self.archive.configure(state="normal")
-        self.archive.delete("1.0", "end")
-        if not pairs:
-            self.archive.insert("end", "Совпадений нет." if query else "История пока пуста.")
-        for question, answer in reversed(pairs):
-            self.archive.insert("end", "Вы\n", "role")
-            self.archive.insert("end", question + "\n\n")
-            self.archive.insert("end", "Jane\n", "role")
-            insert_answer(self.archive, answer + "\n\n")
-        self.archive.configure(state="disabled")
+        self.browser.refresh(self.memory.chats.current)
+
+    def reset_log(self):
+        self.log.configure(state="normal")
+        self.log.delete("1.0", "end")
+        self.log.configure(state="disabled")
+        self.log.pack_forget()
+        self.scroll.pack_forget()
+        self.intro.place(relx=.5, rely=.5, anchor="center")
+        self.last = ""
+        self.copy.configure(state="disabled")
+        self.repeat.configure(state="disabled")
+
+    def new_chat(self):
+        self.switch_chat(None)
+
+    def switch_chat(self, number):
+        if self.job:
+            raise ValueError("Сначала заверши текущую операцию в диалоге.")
+        if self.input() and not messagebox.askyesno(
+                "Смена разговора", "Убрать неотправленный текст из поля ввода?", parent=self.root):
+            return
+        if number is None:
+            self.memory.chats.new()
+        else:
+            self.memory.chats.select(number)
+        self.clear_draft()
+        self.reset_log()
+        self.show("Диалог")
+        if number is None:
+            self.status.set("Новый диалог. Общие факты профиля сохранены.")
+        else:
+            for question, answer in self.memory.turns(30):
+                self.write(question + "\n", "Вы")
+                self.write("", "Jane")
+                self.log.configure(state="normal")
+                insert_answer(self.log, answer + "\n\n")
+                self.log.configure(state="disabled")
+                self.last = answer
+            self.log.see("end")
+            self.repeat.configure(state="normal" if self.last else "disabled")
+            self.copy.configure(state="normal" if self.last else "disabled")
+            self.status.set("Разговор открыт. Показаны последние 30 вопросов и ответов.")
+        self.draft.focus_set()
 
     def clear_history(self):
         if self.job:
             raise ValueError("Сначала завершите текущую операцию в диалоге.")
-        if messagebox.askyesno("История", "Удалить все диалоги профиля? Заметки и факты сохранятся.",
+        if messagebox.askyesno("История", "Удалить все диалоги профиля? Заметки, задачи и факты сохранятся.",
                                parent=self.root):
             self.memory.clear()
             self.history()
-            self.log.configure(state="normal")
-            self.log.delete("1.0", "end")
-            self.log.configure(state="disabled")
-            self.last = ""
-            self.copy.configure(state="disabled")
-            self.repeat.configure(state="disabled")
+            self.reset_log()
 
     def timer_dialog(self):
         from tkinter.simpledialog import askinteger

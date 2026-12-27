@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+from jane.core.history import History
 from jane.core.planner import Planner
 
 MAX_TURNS = 250
@@ -48,6 +49,7 @@ class Memory:
             CREATE INDEX IF NOT EXISTS notes_by_profile ON notes(profile, id);
         """)
         self.planner = Planner(self.db, self.profile)
+        self.chats = History(self.db, self.profile, MAX_TURNS)
 
     def close(self):
         self.db.close()
@@ -110,25 +112,18 @@ class Memory:
             ).rowcount)
 
     def save_turn(self, question, answer):
-        with self.db:
-            self.db.execute("INSERT INTO turns(profile,question,answer) VALUES (?,?,?)",
-                            (self.profile, question, answer))
-            self.db.execute("""
-                DELETE FROM turns WHERE profile=? AND id NOT IN
-                (SELECT id FROM turns WHERE profile=? ORDER BY id DESC LIMIT ?)
-            """, (self.profile, self.profile, MAX_TURNS))
+        self.chats.append(question, answer)
 
     def turns(self, limit=RECENT):
-        rows = self.db.execute("""
-            SELECT question,answer FROM turns WHERE profile=? ORDER BY id DESC LIMIT ?
-        """, (self.profile, limit)).fetchall()
-        return rows[::-1]
+        return self.chats.pairs(self.chats.current, limit)
 
     def search(self, query):
         needle = normalize(query)
         if not needle:
             raise ValueError("После /find напишите слово или фразу.")
-        return [pair for pair in self.turns(MAX_TURNS)
+        rows = self.db.execute("SELECT question,answer FROM turns WHERE profile=? ORDER BY id",
+                               (self.profile,))
+        return [pair for pair in rows
                 if any(needle in normalize(text) for text in pair)][-5:]
 
     def related(self, query):
@@ -157,7 +152,9 @@ class Memory:
     def clear(self, *, include_facts=False):
         with self.db:
             self.db.execute("DELETE FROM turns WHERE profile=?", (self.profile,))
+            self.db.execute("DELETE FROM conversations WHERE profile=?", (self.profile,))
             if include_facts:
                 self.db.execute("DELETE FROM tasks WHERE profile=?", (self.profile,))
                 self.db.execute("DELETE FROM notes WHERE profile=?", (self.profile,))
                 self.db.execute("DELETE FROM facts WHERE profile=?", (self.profile,))
+        self.chats.new()

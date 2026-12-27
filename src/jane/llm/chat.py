@@ -10,6 +10,7 @@ import sqlite3
 import yaml
 
 from jane.core.context import Memory, normalize
+from jane.core.history import recall
 from jane.core.desktop import local_action
 from jane.core.planner import stamp, task_action
 from jane.llm.manager import LLManager
@@ -27,7 +28,10 @@ HELP = """Запомни тема = голосовой помощник   или
 Напомни тема   или /get тема          показать значение
 /memory         все закреплённые факты
 /forget тема    удалить факт, оставив диалоги
-/history        последние шесть вопросов и ответов
+/new            начать отдельный диалог, сохранив предыдущий
+/chats          номера и названия диалогов
+/open номер     продолжить диалог по номеру
+/history        последние шесть вопросов и ответов этого диалога
 /find текст     найти до пяти диалогов в архиве
 /clear          удалить диалоги, оставив факты
 /erase          удалить всю память текущего профиля с подтверждением
@@ -58,6 +62,16 @@ def commands(memory, line):
     action, _, arg = line.strip().partition(" ")
     action = normalize(action)
     arg = arg.strip()
+    if action == "/new":
+        memory.chats.new()
+        return "Начат новый диалог. Общие факты профиля сохранены."
+    if action == "/chats":
+        return "\n".join(f"№{c.number} · {c.title}" for c in memory.chats.list()) or "Диалогов пока нет."
+    if action == "/open":
+        if not arg.isdecimal() or len(arg) > 18:
+            raise ValueError("Укажи номер из /chats.")
+        memory.chats.select(int(arg))
+        return f"Диалог №{arg} открыт. /history покажет последние сообщения."
     if task := task_action(line):
         kind, value = task
         if kind == "list_tasks":
@@ -139,6 +153,8 @@ def dictate():
 
 
 async def respond(line, agent, model, web_mode, *, spoken=False, local=False):
+    if not local and (previous := recall(agent.memory, line)) is not None:
+        return previous
     if not local and (action := local_action(line)):
         kind, value = action
         if kind == "calc":
