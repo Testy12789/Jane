@@ -10,10 +10,11 @@ import re
 import time
 
 from jane.core.desktop import local_action
+from jane.core.calculator import calculate
 from jane.core import facts
 from jane.core.phrases import MONTHS, NOTE, READ, STOP, addressed, key
-from jane.core.planner import Draft
-from jane.core.russian import human_duration
+from jane.core.planner import Draft, REMIND, TASK, parse_when
+from jane.core.russian import duration_seconds, human_duration
 from jane.llm import web
 from jane.voice.tts import spoken_text
 
@@ -34,6 +35,7 @@ class Session:
         self.pending = None
         self.relative_delay = None
         self.follow = False
+        self.clarify = None
         self.misses = 0
 
     @property
@@ -46,11 +48,34 @@ class Session:
         self.pending = Step(kind, value)
         return Step("say", preview + " Скажи «подтверждаю» или «отмена».", line)
 
+    def _question(self, kind, prompt, line):
+        self.follow = True
+        self.clarify = (kind, line)
+        return Step("say", prompt + " Можно ответить без имени или сказать «отмена».", line)
+
+    def _complete(self, kind, original, reply):
+        """One clarification, constrained to the original intent. No open command routing."""
+        command = key(reply)
+        if (not command or command in YES | {"нет", "отмени", "отмена", "не надо"}
+                or reply.startswith("/") or re.match(r"^не\s", command)):
+            return Step("say", "Отменено.")
+        if kind == "calc":
+            result = calculate(command)
+            return Step("say", result.answer() if result else "Не разобрала пример. Введи его цифрами.", reply)
+        if kind == "timer":
+            seconds = duration_seconds(command.removeprefix("на "))
+            return self._confirm("timer", seconds, "Поставить таймер на " + human_duration(seconds) + "?", reply)
+        if kind in {"note", "task", "remind"}:
+            return self._request(original.rstrip(" .!?,:…") + " " + reply)
+        return Step("say", "Отменено.")
+
     def advance(self, transcript):
         raw = (transcript or "").strip()
         line = addressed(raw)
         if key(line) in BYE or (not self.waiting_for_name and key(raw) in BYE):
             self.pending = None
+            self.follow = False
+            self.clarify = None
             return Step("end", "Разговор завершён.")
         if self.pending:
             action, self.pending = self.pending, None
@@ -62,6 +87,12 @@ class Session:
             return Step("say", "Отменено.")
         if self.follow:
             self.follow = False
+            slot, self.clarify = self.clarify, None
+            if slot and line is None:
+                try:
+                    return self._complete(*slot, raw)
+                except ValueError as exc:
+                    return Step("say", str(exc), raw)
             if line is None:
                 line = raw or None
         if line is None:
@@ -76,6 +107,9 @@ class Session:
         try:
             return self._request(line)
         except ValueError as exc:
+            if re.match(r"^(?:сколько будет|чему равно|посчитай|вычисли)\b", key(line)) and (
+                    "не разобрала" in str(exc).casefold() or "не уверена" in str(exc).casefold()):
+                return self._question("calc", "Не уверена в числе. Повтори весь пример.", line)
             return Step("say", str(exc), line)
 
     def _request(self, line):
@@ -87,14 +121,22 @@ class Session:
             return Step("repeat", heard=line)
         if note := NOTE.match(line):
             title = line[note.end():].strip()
-            if not title:
-                return Step("say", "Скажи «запиши в заметки» и текст одной фразой.")
+            if not key(title):
+                return self._question("note", "Что записать в заметку?", line)
             if len(title) > 220 or spoken_text(title) != title:
                 return Step("review", "Проверь текст перед сохранением заметки.", line)
             return self._confirm("note", title, f"Сохранить заметку? {title.rstrip('.!?')}.", line)
         if command in READ:
             return Step("last_note", heard=line)
+        if command in {"таймер", "поставь таймер", "поставь таймер на", "засеки", "запусти таймер"}:
+            return self._question("timer", "На сколько поставить таймер?", line)
+        if TASK.fullmatch(command):
+            return self._question("task", "Какую задачу добавить?", line)
         started = int(time.time())
+        if match := REMIND.match(command):
+            _, tail = parse_when(command[match.end():], datetime.fromtimestamp(started))
+            if not key(tail):
+                return self._question("remind", "О чём напомнить?", line)
         action = local_action(line, now=datetime.fromtimestamp(started))
         if action:
             kind, value = action
