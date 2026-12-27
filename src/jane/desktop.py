@@ -28,6 +28,8 @@ from jane.ui.conversation import Conversation, Meter
 from jane.ui.history import Archive
 from jane.ui.memory import FactsPanel
 from jane.ui.settings import Settings
+from jane.ui.navigation import Tab
+from jane.ui.examples import Examples
 
 
 DESKTOP_PROMPT = (
@@ -52,7 +54,7 @@ class Jane:
         self.last = ""
         self.previous_input = self.restore_on_error = ""
         self.timer = tools.Timer()
-        self.status = tk.StringVar(value="Enter отправляет вопрос   ·   Shift + Enter добавляет строку")
+        self.status = tk.StringVar(value="Enter — отправить     ·     Shift + Enter — новая строка     ·     F1 — примеры")
         self.voice = tk.BooleanVar(value=False)
         self.pages, self.tabs = {}, {}
         root.title("Jane   •   " + memory.profile)
@@ -70,9 +72,14 @@ class Jane:
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
         brand = panel(side, NAV)
-        brand.pack(fill="x", padx=19, pady=(20, 19))
+        brand.pack(fill="x", padx=19, pady=(13, 12))
         wave(brand).pack(side="left")
-        label(brand, "Jane", 21, WHITE, True).pack(side="left", padx=7)
+        nameplate = panel(brand, NAV)
+        nameplate.pack(side="left", padx=8)
+        label(nameplate, "Jane", 19, WHITE, True).pack(anchor="w")
+        model = self.model.partition("/")[2]
+        display = "Qwen 3.5   ·   4B" if model == "qwen3.5:4b" else model[:15]
+        label(nameplate, display, 9, "#adbcdf").pack(anchor="w")
         self.conversation = Conversation(self, side)
         self.content = panel(root)
         self.content.pack(side="left", fill="both", expand=True)
@@ -81,19 +88,21 @@ class Jane:
         button(self.notice, "Задачи", self.show_alerts, "#ffefd2").pack(side="right")
         self.alert_text = label(self.notice, "", 10, "#743d08", True)
         self.alert_text.pack(side="left", padx=12)
-        for name in ("Диалог", "Задачи", "Заметки", "Память", "История", "Настройки"):
+        self.alert_text.bind("<Configure>", lambda e: self.alert_text.configure(wraplength=max(100, e.width - 6)))
+        pages = ("Диалог", "Задачи", "Заметки", "Память", "История", "Примеры", "Настройки")
+        for i, name in enumerate(pages, 1):
             self.pages[name] = panel(self.content)
-            tab = button(side, name, lambda n=name: self.show(n), NAV, "#c8d1eb", anchor="w")
-            tab.configure(pady=5)
-            tab.pack(fill="x", padx=15, pady=1)
-            self.tabs[name] = tab
-        label(side, "ИНСТРУМЕНТЫ", 9, "#a0adcf", True).pack(fill="x", padx=27, pady=(12, 4))
+            self.tabs[name] = Tab(side, name, lambda n=name: self.show(n))
+            root.bind(f"<Alt-Key-{i}>", lambda e, n=name: self.show(n))
+        label(side, "ИНСТРУМЕНТЫ", 9, "#a0adcf", True).pack(fill="x", padx=26, pady=(10, 4))
         for title, phrase in (("Калькулятор", "Открой калькулятор"),
                               ("Мои файлы", "Открой проводник")):
-            button(side, title, lambda p=phrase: self.action(p), NAV, WHITE,
-                   anchor="w").pack(fill="x", padx=15)
+            tool = button(side, title, lambda p=phrase: self.action(p), NAV, WHITE, anchor="w")
+            tool.configure(pady=4)
+            tool.pack(fill="x", padx=13)
         private = str(memory.path) == ":memory:"
-        label(side, "Временный сеанс" if private else "Профиль  ·  " + memory.profile,
+        short = memory.profile if len(memory.profile) < 12 else memory.profile[:9] + "…"
+        label(side, "Временный сеанс" if private else "Профиль  ·  " + short,
               10, "#bfcae8").pack(side="bottom", fill="x", padx=23, pady=11)
         self.timer_btn = button(side, "Таймер", self.timer_dialog, NAV_ON, MINT)
         self.timer_btn.pack(fill="x", padx=15, pady=(5, 8))
@@ -102,11 +111,13 @@ class Jane:
         self.facts_panel = FactsPanel(self, self.pages["Память"], self.heading("Память"))
         self.build_notes()
         self.build_history()
+        self.examples = Examples(self, self.pages["Примеры"], self.heading("Примеры"))
         self.settings = Settings(self, self.pages["Настройки"], self.heading("Настройки"))
         self.show("Диалог")
         if self.memory.chats.current is not None:
             self.status.set("Продолжается последний диалог. Для другой темы нажми «+ Новый».")
         root.bind("<Control-n>", lambda e: self.new_chat())
+        root.bind("<F1>", lambda e: self.show("Примеры"))
         root.bind("<Control-Return>", self.shortcut)
         root.bind("<Escape>", lambda e: self.stop())
         self.tick()
@@ -145,10 +156,10 @@ class Jane:
             self.stop()
         if self.current:
             self.pages[self.current].pack_forget()
-            self.tabs[self.current].configure(bg=NAV, fg="#c8d1eb")
+            self.tabs[self.current].select(False)
         self.current = name
         self.pages[name].pack(fill="both", expand=True, padx=26, pady=20)
-        self.tabs[name].configure(bg=NAV_ON, fg=WHITE)
+        self.tabs[name].select(True)
         if name == "Диалог":
             self.draft.focus_set()
         elif name == "Заметки":
@@ -159,6 +170,8 @@ class Jane:
             self.facts_panel.refresh()
         elif name == "История":
             self.history()
+        elif name == "Примеры":
+            self.examples.search.focus_set()
 
     def heading(self, name):
         head = panel(self.pages[name])
@@ -182,8 +195,10 @@ class Jane:
         bottom.pack(side="bottom", fill="x", pady=(12, 0))
         self.cancel = button(bottom, "Стоп", self.stop, PALE, PURPLE)
         self.meter = Meter(bottom)
-        label(bottom, "", 10, DIM, textvariable=self.status).pack(side="left", fill="x", expand=True)
-        box = panel(page, WHITE, highlightbackground=BORDER, highlightthickness=1)
+        self.status_line = label(bottom, "", 10, DIM, textvariable=self.status, justify="left")
+        self.status_line.pack(side="left", fill="x", expand=True)
+        self.status_line.bind("<Configure>", lambda e: self.status_line.configure(wraplength=max(90, e.width - 6)))
+        box = panel(page, WHITE, highlightbackground=BORDER, highlightcolor="#948bed", highlightthickness=2)
         box.pack(side="bottom", fill="x", pady=(14, 0))
         self.draft = textbox(box, height=3, undo=True)
         self.draft.pack(fill="x")
@@ -207,21 +222,41 @@ class Jane:
         self.stage.pack(fill="both", expand=True)
         self.intro = panel(self.stage, WHITE)
         self.intro.place(relx=.5, rely=.5, anchor="center")
-        wave(self.intro, 2, PURPLE).pack()
-        label(self.intro, "Чем помочь?", 21, bold=True).pack(pady=(8, 4))
-        label(self.intro, "Напишите вопрос или продиктуйте его.", 11, DIM).pack()
+        self.mark = wave(self.intro, 2, PURPLE)
+        self.mark.pack()
+        self.greeting = label(self.intro, "Чем помочь?", 21, bold=True)
+        self.greeting.pack(pady=(6, 4))
+        label(self.intro, "Задай вопрос или начни разговор клавишей F2.", 11, DIM).pack()
         samples = panel(self.intro, WHITE)
-        samples.pack(pady=(24, 0))
-        for title in ("Сегодняшняя дата", "Таймер на 5 минут"):
-            phrase = "Какая сегодня дата?" if title.startswith("Сегодня") else title
-            button(samples, title, lambda p=phrase: self.insert_example(p),
+        samples.pack(pady=(17, 0))
+        for title, phrase in (("Посчитать", "Сколько будет 15% от 800?"),
+                              ("Задача", "Добавь задачу подготовить слайды"),
+                              ("Запомнить", "Запомни, что мой любимый предмет — физика")):
+            button(samples, title, lambda p=phrase: self.offer_example(p),
                    PALE, PURPLE).pack(side="left", padx=4)
+        more = button(self.intro, "Все примеры   →", lambda: self.show("Примеры"), WHITE, PURPLE)
+        more.configure(pady=4)
+        more.pack(pady=(5, 0))
+        self.stage.bind("<Configure>", self.fit_intro)
         self.log = textbox(self.stage, state="disabled", width=24, height=3)
-        self.log.tag_configure("Вы", foreground=DIM, font=font(10, True), spacing1=10)
-        self.log.tag_configure("Jane", foreground=PURPLE, font=font(10, True), spacing1=10)
+        self.log.tag_configure("Вы", foreground=DIM, font=font(10, True), spacing1=9, spacing3=2,
+                               background="#f3f5fa", lmargin1=9, lmargin2=9)
+        self.log.tag_configure("question", background="#f3f5fa", spacing3=8,
+                               lmargin1=9, lmargin2=9, rmargin=6)
+        self.log.tag_configure("Jane", foreground=PURPLE, font=font(10, True), spacing1=13, spacing3=4)
         self.log.tag_configure("Система", foreground="#99501b", font=font(10, True), spacing1=10)
+        self.log.tag_configure("source", foreground=PURPLE, underline=True)
+        self.log.tag_bind("source", "<ButtonRelease-1>", self.inspect_source)
+        self.log.tag_bind("source", "<Enter>", lambda e: self.log.configure(cursor="hand2"))
+        self.log.tag_bind("source", "<Leave>", lambda e: self.log.configure(cursor="xterm"))
         self.scroll = tk.Scrollbar(self.stage, command=self.log.yview)
         self.log.configure(yscrollcommand=self.scroll.set)
+
+    def fit_intro(self, event):
+        if event.height < 284:
+            self.mark.pack_forget()
+        elif not self.mark.winfo_manager():
+            self.mark.pack(before=self.greeting)
 
     def draft_changed(self, event):
         if self.draft.get("1.0", "end-1c"):
@@ -239,7 +274,7 @@ class Jane:
         self.log.configure(state="normal")
         if role:
             self.log.insert("end", role + "\n", role)
-        self.log.insert("end", text)
+        self.log.insert("end", text, "question" if role == "Вы" else ())
         self.log.configure(state="disabled")
         if follow:
             self.log.see("end")
@@ -248,6 +283,19 @@ class Jane:
         if not self.input():
             self.draft.insert("1.0", text)
         self.draft.focus_set()
+
+    def offer_example(self, text, *, source=False):
+        if self.job:
+            return
+        title = "Чтение страницы" if source else "Пример"
+        if self.input() and not messagebox.askyesno(
+                title, "Заменить текущий черновик новым текстом?", parent=self.root):
+            return
+        self.show("Диалог")
+        self.clear_draft()
+        self.insert_example(text)
+        self.status.set("Можно дописать вопрос. Для чтения страницы нажми Enter и подтверди запрос." if source
+                        else "Измени пример и нажми Enter. Для возврата к примерам нажми F1.")
 
     def input(self):
         return self.draft.get("1.0", "end-1c").strip()
@@ -296,6 +344,30 @@ class Jane:
             self.conversation.speak(text)
         elif self.voice.get():
             self.replay()
+
+    def show_report(self, report):
+        self.write("", "Jane")
+        for index, line in enumerate(report.text.splitlines()):
+            if index:
+                self.write("\n")
+            start = self.log.index("end-1c")
+            self.write(line)
+            if line in report.urls:
+                self.log.tag_add("source", start, "end-1c")
+        self.answer(report.text, streamed=True)
+        if report.urls and not self.job:
+            self.status.set("Нажми на ссылку, чтобы подготовить запрос на чтение страницы.")
+
+    def inspect_source(self, event):
+        if self.job or self.log.tag_ranges("sel"):
+            return
+        location = f"@{event.x},{event.y}"
+        if "source" not in self.log.tag_names(location):
+            return
+        start, end = self.log.tag_prevrange("source", location + "+1c")
+        link = self.log.get(start, end)
+        request = web.route("/read " + link)
+        self.offer_example("/read " + request.url + " ", source=True)
 
     def copy_last(self):
         if self.last:
@@ -356,7 +428,7 @@ class Jane:
                 return
             self.clear_draft()
             self.write(text + "\n", "Вы")
-            self.work("Проверяю источники…", jobs.search, (self.model, request), self.answer,
+            self.work("Проверяю источники…", jobs.search, (self.model, request), self.show_report,
                       recover=text)
             return
         line = addressed(text) or text
@@ -410,11 +482,13 @@ class Jane:
         start = self.log.index("end-1c")
 
         def finish(result):
-            if "**" in result or self.log.get(start, "end-1c") != result:
-                self.log.configure(state="normal")
-                self.log.delete(start, "end-1c")
-                insert_answer(self.log, result)
-                self.log.configure(state="disabled")
+            follow = self.log.yview()[1] > .98
+            self.log.configure(state="normal")
+            self.log.delete(start, "end-1c")
+            insert_answer(self.log, result)
+            self.log.configure(state="disabled")
+            if follow:
+                self.log.see("end")
             self.memory.save_turn(text, result)
             self.answer(result, streamed=True)
             if self.current == "История":

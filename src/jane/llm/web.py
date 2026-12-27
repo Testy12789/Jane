@@ -152,19 +152,31 @@ def format_result(sources, date, summary=""):
     return "\n".join(lines)
 
 
-async def answer(request, model):
+@dataclass(frozen=True)
+class Report:
+    text: str
+    urls: tuple[str, ...] = ()
+
+
+async def report(request, model):
+    """Keep vetted source URLs distinct from any generated prose."""
     checkpoint()
     sources = await asyncio.to_thread(collect, request)
     checkpoint()
     if not sources:
-        return ("Не удалось получить подходящие результаты. Поисковик мог ограничить "
-                "доступ. Уточните запрос или используйте /read с прямой HTTPS-ссылкой.")
+        return Report("Не удалось получить подходящие результаты. Поисковик мог ограничить "
+                      "доступ. Уточните запрос или используйте /read с прямой HTTPS-ссылкой.")
     date = datetime.now(timezone.utc).date().isoformat()
+    urls = tuple(s.url for s in sources)
     # Headlines are already summaries. No model needed, no fabricated article details.
     if all(s.kind == "заголовок" for s in sources):
-        return format_result(sources, date)
+        return Report(format_result(sources, date), urls)
     try:
         summary = await asyncio.to_thread(local_chat, model, prompt(request, sources, date))
     except (OSError, HTTPException, ValueError, KeyError, TypeError):
         summary = ""
-    return format_result(sources, date, summary if isinstance(summary, str) else "")
+    return Report(format_result(sources, date, summary if isinstance(summary, str) else ""), urls)
+
+
+async def answer(request, model):
+    return (await report(request, model)).text

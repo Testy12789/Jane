@@ -66,7 +66,7 @@ def ask(job, model, messages, startup):
 
 
 def search(job, model, request):
-    return asyncio.run(web.answer(request, model))
+    return asyncio.run(web.report(request, model))
 
 
 def speak(job, text, options=Preferences()):

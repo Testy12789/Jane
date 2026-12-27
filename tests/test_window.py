@@ -124,6 +124,56 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(self.memory.turns(), [("Тест", text)])
         self.assertTrue(app.log.tag_ranges("strong"))
 
+    def test_format_prose_but_keep_code_and_raw_answer(self):
+        app = self.app
+        raw = "## Закон Ома\n- **Формула** — `I=U/R`\n```python\nprint('**x**')\n```"
+        with patch("jane.desktop.jobs.ask", return_value=raw):
+            app.insert_example("Объясни закон Ома")
+            app.send()
+            self.settle()
+        shown = app.log.get("1.0", "end")
+        for token in ("heading", "list", "strong", "inline", "code"):
+            self.assertTrue(app.log.tag_ranges(token), token)
+        self.assertIn("print('**x**')", shown)
+        self.assertNotIn("**Формула**", shown)
+        self.assertEqual(app.last, raw)
+        self.assertEqual(self.memory.turns()[-1][-1], raw)
+
+    def test_search_examples_is_draft_only(self):
+        a = self.app
+        a.tabs["Примеры"].button.invoke()
+        a.examples.query.set("через микрофон")
+        a.examples.use.invoke()
+        self.assertEqual(a.current, "Диалог")
+        self.assertIn("10 минут", a.input())
+        self.assertFalse(a.job)
+        self.assertFalse(a.memory.planner.items())
+        existing = a.input()
+        a.show("Примеры")
+        a.examples.query.set("")
+        a.examples.select("Поиск")
+        with patch("tkinter.messagebox.askyesno", return_value=False):
+            a.examples.use.invoke()
+        self.assertEqual(a.input(), existing)
+        self.assertEqual(a.current, "Примеры")
+        a.examples.query.set("нет совпадения")
+        self.assertEqual(str(a.examples.use["state"]), "disabled")
+
+    def test_only_collected_url_is_interactive(self):
+        from jane.llm.web import Report
+        a = self.app
+        real = "https://example.org/article"
+        text = f"Источники\nhttps://example.org/other\n{real}"
+        with patch("jane.desktop.jobs.search") as remote:
+            a.show_report(Report(text, (real,)))
+            start, end = a.log.tag_ranges("source")
+            self.assertEqual(a.log.get(start, end), real)
+            self.assertEqual(a.last, text)
+            self.assertFalse(a.input())
+            remote.assert_not_called()
+        a.reset_log()
+        self.assertFalse(a.log.tag_ranges("source"))
+
     def test_clear_history_keeps_notes(self):
         app = self.app
         self.memory.save_turn("Вопрос", "Ответ")
