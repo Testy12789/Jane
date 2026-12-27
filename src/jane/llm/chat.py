@@ -11,6 +11,7 @@ import yaml
 
 from jane.core.context import Memory, normalize
 from jane.core.desktop import local_action
+from jane.core.planner import stamp, task_action
 from jane.llm.manager import LLManager
 from jane.llm import web
 from jane.voice.dialogue import talk
@@ -37,6 +38,9 @@ HELP = """Запомни тема = голосовой помощник   или
 /repeat         прочитать последний ответ чата ещё раз
 /note текст     сохранить заметку локально
 /notes          десять последних заметок с номерами
+/task текст     добавить задачу после проверки
+/remind через 5 минут проверить звук    напоминание в окне Jane
+/tasks          активные задачи
 /delnote номер  удалить одну заметку с подтверждением
 /dictate тема   продиктовать значение для ключа
 /search запрос  поиск в интернете без записи в историю
@@ -54,6 +58,14 @@ def commands(memory, line):
     action, _, arg = line.strip().partition(" ")
     action = normalize(action)
     arg = arg.strip()
+    if task := task_action(line):
+        kind, value = task
+        if kind == "list_tasks":
+            return memory.planner.summary(value)
+        if input(f"{stamp(value.due, seconds=True)} · {value.title}\nСохранить задачу? [да/нет] ").strip().casefold() != "да":
+            return "Отменено."
+        number = memory.planner.add(value)
+        return f"Задача №{number} сохранена. Напоминания показываются в окне Jane."
     if action == "/note":
         return f"Заметка №{memory.add_note(arg)} сохранена."
     if action == "/notes":
@@ -85,7 +97,7 @@ def commands(memory, line):
         memory.clear()
         return "История профиля удалена. Закреплённые факты сохранены."
     if action == "/erase":
-        if input("Удалить факты, заметки и диалоги этого профиля? Введите УДАЛИТЬ: ") == "УДАЛИТЬ":
+        if input("Удалить задачи, факты, заметки и диалоги этого профиля? Введите УДАЛИТЬ: ") == "УДАЛИТЬ":
             memory.clear(include_facts=True)
             return "Память профиля очищена."
         return "Отменено."
@@ -131,6 +143,10 @@ async def respond(line, agent, model, web_mode, *, spoken=False, local=False):
         kind, value = action
         if kind == "calc":
             return value.answer()
+        if kind == "list_tasks":
+            return agent.memory.planner.summary(value)
+        if kind in {"add_task", "remind"}:
+            return "Для сохранения задачи открой вкладку «Задачи» или используй команду /task с клавиатуры."
         if kind in {"reply", "help"}:
             return value
         return "Управление таймером и запуск программ доступны в окне Jane."

@@ -10,6 +10,7 @@ except ImportError:
     tk = None
 
 from jane.core.context import Memory
+from jane.core.planner import Draft
 
 
 @unittest.skipIf(tk is None, "Tk is not installed")
@@ -142,3 +143,39 @@ class WindowTest(unittest.TestCase):
             app.tick()
             info.assert_called_once()
             self.assertIsNone(app.timer.remaining())
+
+    def test_reminder_review_and_alert(self):
+        app = self.app
+        with patch("jane.ui.tasks.TaskDialog") as dialog:
+            dialog.return_value.result = None
+            app.draft.insert("end", "напомни через минуту проверить звук")
+            app.send_btn.invoke()
+            self.assertFalse(self.memory.planner.items())
+            self.assertEqual(dialog.call_args.args[1].title, "проверить звук")
+            dialog.return_value.result = Draft("Проверить звук", int(time.time()) - 1)
+            app.draft.insert("end", "Напомни через час проверить звук")
+            app.send_btn.invoke()
+            self.assertEqual(len(self.memory.planner.items()), 1)
+            self.assertFalse(self.memory.turns())
+        app.root.after_cancel(app.alert_id)
+        app.check_alerts()
+        self.assertTrue(app.notice.winfo_manager())
+        app.show_alerts()
+        self.assertEqual(app.current, "Задачи")
+        self.assertEqual(app.tasks.selected().title, "Проверить звук")
+        app.tasks.snooze()
+        self.assertFalse(app.tasks.selected())
+        app.tasks.change("open")
+        self.assertGreater(app.tasks.selected().due, time.time())
+        app.tasks.toggle()
+        self.assertFalse(app.tasks.selected())
+        app.tasks.change("done")
+        self.assertTrue(app.tasks.selected().done)
+        with patch("tkinter.messagebox.askyesno", return_value=True):
+            app.tasks.remove()
+        self.assertFalse(self.memory.planner.items("all"))
+
+    def test_tasks_are_not_model_context(self):
+        self.memory.planner.add(Draft("секретная задача"))
+        prompt = str(self.app.agent.messages_for("Какие планы?"))
+        self.assertNotIn("секретная задача", prompt)

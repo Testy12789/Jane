@@ -3,90 +3,35 @@
 import argparse
 from contextlib import closing
 from queue import Empty
-import re
 import sqlite3
-import sys
 import tkinter as tk
 from tkinter import messagebox
 
 from jane import desktop_jobs as jobs
 from jane.core import desktop as tools
 from jane.core.context import Memory, normalize
+from jane.core.planner import stamp, task_action
 from jane.core.russian import human_duration
 from jane.llm import chat, web
 from jane.llm.manager import LLManager
 from jane.core.phrases import NOTE, READ, addressed, key
 
-NAV = "#18213b"
-NAV_ON = "#303d62"
-PAPER = "#f4f6fb"
-WHITE = "#ffffff"
-INK = "#17213d"
-DIM = "#596682"
-PURPLE = "#5648cd"
-PALE = "#e9e7ff"
-MINT = "#5eded1"
-BORDER = "#dce1ef"
-FONT = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
+from jane.ui.style import (
+    NAV, NAV_ON, PAPER, WHITE, INK, DIM, PURPLE, PALE, MINT, BORDER,
+    font, panel, label, button, textbox, insert_answer, wave,
+)
+from jane.ui.tasks import TaskBoard
+
+
 DESKTOP_PROMPT = (
     " Ты работаешь в приложении Jane на компьютере. Микрофон включается кнопкой «Диктовка». "
     "Речь распознаёт Whisper, ответы даёт локальная модель через Ollama. "
-    "Приложение может читать ответы вслух через Piper, вести заметки, ставить таймер "
+    "Приложение может читать ответы вслух через Piper, вести заметки, задачи, напоминания, ставить таймер "
     "и открывать калькулятор или файловый менеджер с подтверждением. "
     "Доступ к интернету нужен только для веб-поиска и первоначальной загрузки моделей. "
     "Для поиска предложи пользователю нажать «Искать в сети». "
     "Ты отвечаешь текстом и не управляешь компьютером напрямую."
 )
-
-
-def font(size=11, bold=False):
-    return FONT, -round(size * 1.4), "bold" if bold else "normal"
-
-
-def panel(parent, color=PAPER, **kw):
-    return tk.Frame(parent, bg=color, **kw)
-
-
-def label(parent, text, size=11, fg=INK, bold=False, **kw):
-    return tk.Label(parent, text=text, font=font(size, bold), bg=parent["bg"],
-                    fg=fg, bd=0, anchor="w", **kw)
-
-
-def button(parent, text, action, bg=WHITE, fg=INK, **kw):
-    active = {PURPLE: "#4436b7", NAV: NAV_ON, NAV_ON: "#415075"}.get(bg, "#dedcfb")
-    return tk.Button(parent, text=text, command=action, bg=bg, fg=fg, bd=0,
-                     activebackground=active, activeforeground=fg, cursor="hand2",
-                     relief="flat", font=font(10, True), padx=13, pady=8,
-                     highlightthickness=0, **kw)
-
-
-def textbox(parent, **kw):
-    box = tk.Text(parent, font=font(), wrap="word", bd=0, relief="flat", bg=WHITE,
-                   fg=INK, insertbackground=PURPLE, selectbackground=PURPLE,
-                   selectforeground=WHITE, padx=14, pady=10, spacing2=3, **kw)
-    box.tag_configure("strong", font=font(11, True))
-    return box
-
-
-def insert_answer(box, text):
-    """Apply simple bold spans only to ordinary prose. Leave code intact."""
-    offset = 0
-    if "`" not in text:
-        for span in re.finditer(r"\*\*([^*\n]+)\*\*", text):
-            box.insert("end", text[offset:span.start()], ())
-            box.insert("end", span[1], "strong")
-            offset = span.end()
-    box.insert("end", text[offset:], ())
-
-
-def wave(parent, scale=1, color=MINT):
-    canvas = tk.Canvas(parent, width=48*scale, height=42*scale,
-                       bg=parent["bg"], highlightthickness=0)
-    for i, size in enumerate((5, 12, 8, 18, 12, 6, 10)):
-        x = (5 + i*6) * scale
-        canvas.create_line(x, (21-size)*scale, x, (21+size)*scale,
-                           capstyle="round", width=4*scale, fill=color)
-    return canvas
 
 
 class Jane:
@@ -119,8 +64,15 @@ class Jane:
         brand.pack(fill="x", padx=19, pady=(27, 33))
         wave(brand).pack(side="left")
         label(brand, "Jane", 21, WHITE, True).pack(side="left", padx=7)
-        for name in ("Диалог", "Заметки", "История"):
-            self.pages[name] = panel(root)
+        self.content = panel(root)
+        self.content.pack(side="left", fill="both", expand=True)
+        self.notice = panel(self.content, "#ffefd2")
+        button(self.notice, "Скрыть", self.notice.pack_forget, "#ffefd2").pack(side="right")
+        button(self.notice, "Задачи", self.show_alerts, "#ffefd2").pack(side="right")
+        self.alert_text = label(self.notice, "", 10, "#743d08", True)
+        self.alert_text.pack(side="left", padx=12)
+        for name in ("Диалог", "Задачи", "Заметки", "История"):
+            self.pages[name] = panel(self.content)
             tab = button(side, name, lambda n=name: self.show(n), NAV, "#c8d1eb", anchor="w")
             tab.pack(fill="x", padx=15, pady=3)
             self.tabs[name] = tab
@@ -135,12 +87,34 @@ class Jane:
         self.timer_btn = button(side, "Таймер", self.timer_dialog, NAV_ON, MINT)
         self.timer_btn.pack(fill="x", padx=15, pady=12)
         self.build_chat()
+        self.tasks = TaskBoard(self.pages["Задачи"], self.heading("Задачи"), memory.planner)
         self.build_notes()
         self.build_history()
         self.show("Диалог")
         root.bind("<Control-Return>", self.shortcut)
         root.bind("<Escape>", lambda e: self.stop())
         self.tick()
+        self.alert_id = self.root.after(500, self.check_alerts)
+
+    def show_alerts(self):
+        self.notice.pack_forget()
+        self.show("Задачи")
+        self.tasks.change("late")
+
+    def check_alerts(self):
+        try:
+            due = self.memory.planner.alerts()
+            if due:
+                title = " ".join(due[0].title.split())
+                extra = f"  (+{len(due)-1})" if len(due) > 1 else ""
+                self.alert_text.configure(text="Пора!   " + (title[:40] + "…" if len(title) > 42 else title) + extra)
+                self.notice.pack(side="top", fill="x", before=self.pages[self.current])
+                if self.current == "Задачи":
+                    self.tasks.refresh()
+        except sqlite3.OperationalError:
+            self.status.set("База временно недоступна. Повторю проверку напоминаний.")
+        finally:
+            self.alert_id = self.root.after(1000, self.check_alerts)
 
     def report(self, kind, exc, tb):
         msg = str(exc) if isinstance(exc, (ValueError, sqlite3.Error)) else jobs.failure(exc)
@@ -161,6 +135,8 @@ class Jane:
             self.draft.focus_set()
         elif name == "Заметки":
             self.load_notes()
+        elif name == "Задачи":
+            self.tasks.refresh()
         else:
             self.history()
 
@@ -291,8 +267,8 @@ class Jane:
         if self.last and not self.job:
             self.work("Читаю вслух…", jobs.speak, (self.last,), lambda _: None)
 
-    def action(self, text):
-        action = tools.local_action(text)
+    def action(self, text, action=None):
+        action = action or tools.local_action(text)
         if not action:
             return None
         kind, value = action
@@ -308,6 +284,13 @@ class Jane:
             return "Таймер не запущен." if seconds is None else "Осталось " + tools.clock_text(seconds) + "."
         if kind == "calc":
             return value.answer()
+        if kind == "list_tasks":
+            return self.memory.planner.summary(value)
+        if kind in {"add_task", "remind"}:
+            item = self.tasks.create(value)
+            if item is None:
+                return "Задача не сохранена."
+            return "Задача добавлена." if item.due is None else f"Напомню {stamp(item.due, seconds=True)}, если окно открыто."
         if kind == "stop":
             self.timer.stop()
             return "Таймер выключен."
@@ -338,6 +321,8 @@ class Jane:
         if key(line) in READ:
             latest = self.memory.notes(1)
             reply = latest[0][1] if latest else "Заметок пока нет."
+        elif task := task_action(line):
+            reply = self.action(line, task)
         elif cmd in {"/get", "напомни", "/remember", "запомни", "/memory", "/notes"}:
             reply = chat.commands(self.memory, text)
         elif cmd.startswith("/") and cmd != "/calc":
@@ -614,6 +599,7 @@ class Jane:
             self.job.cancelled.set()
             self.root.after_cancel(self.poll_id)
         self.root.after_cancel(self.tick_id)
+        self.root.after_cancel(self.alert_id)
         self.root.destroy()
 
 

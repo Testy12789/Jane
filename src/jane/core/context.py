@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+from jane.core.planner import Planner
 
 MAX_TURNS = 250
 RECENT = 6
@@ -46,6 +47,7 @@ class Memory:
             );
             CREATE INDEX IF NOT EXISTS notes_by_profile ON notes(profile, id);
         """)
+        self.planner = Planner(self.db, self.profile)
 
     def close(self):
         self.db.close()
@@ -153,5 +155,6 @@ class Memory:
         with self.db:
             self.db.execute("DELETE FROM turns WHERE profile=?", (self.profile,))
             if include_facts:
+                self.db.execute("DELETE FROM tasks WHERE profile=?", (self.profile,))
                 self.db.execute("DELETE FROM notes WHERE profile=?", (self.profile,))
                 self.db.execute("DELETE FROM facts WHERE profile=?", (self.profile,))

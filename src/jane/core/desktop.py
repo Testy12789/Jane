@@ -13,6 +13,7 @@ import time
 
 from jane.core.phrases import MONTHS, TIME, addressed, key
 from jane.core.calculator import calculate
+from jane.core.planner import task_action
 from jane.core.russian import duration_seconds
 
 APPS = {
@@ -102,12 +103,15 @@ def launch(name):
 def local_action(text):
     """Parse only the draft submitted by the user, including reviewed dictation."""
     phrase = addressed(text)
-    command = key(text if phrase is None else phrase)
+    line = text if phrase is None else phrase
+    if task := task_action(line):
+        return task
+    command = key(line)
     command = re.sub(r"^пожалуйста,?\s+|,?\s+пожалуйста$", "", command)
     if command in APPS:
         return "launch", APPS[command]
     if command in {"что ты умеешь", "чем ты можешь помочь", "помощь", "твои возможности"}:
-        return "help", ("Я могу отвечать на вопросы, считать, запоминать факты и вести заметки. "
+        return "help", ("Я могу отвечать на вопросы, считать, запоминать факты и вести заметки и задачи. "
                         "Попробуй «Сколько будет 15 процентов от 800?» или «Прочитай последнюю заметку». "
                         "В окне доступны таймер, калькулятор и файловый менеджер.")
     if command in {"останови таймер", "отмени таймер", "сбрось таймер"}:
