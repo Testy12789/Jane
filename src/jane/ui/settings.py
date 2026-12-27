@@ -105,7 +105,7 @@ class Settings:
         self.running = True
         self.message.set(title)
         self.cancel.pack(side="right")
-        self.app.work(title, function, args, finish or self.message.set)
+        self.app.work(title, function, args, finish or self.message.set, screen=self)
 
     def end(self, text="Проверка остановлена."):
         self.running = False

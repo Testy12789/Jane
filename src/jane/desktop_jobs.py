@@ -127,6 +127,15 @@ def dictate(job, device=None):
             return _record(job, device=device)
 
 
+def transcribe(job, path):
+    from jane.llm.chat import voice_engine
+    from jane.voice.recordings import transcribe_file
+    with _audio:
+        if not job.cancelled.is_set():
+            recorder, _, stt = voice_engine()
+            return transcribe_file(path, recorder.detect, stt, lambda text: job.send("status", text))
+
+
 def listen_turn(job, commands, device=None):
     with _audio:
         if not job.cancelled.is_set():

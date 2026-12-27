@@ -10,7 +10,7 @@ from urllib.parse import unquote
 
 from jane.core import facts
 from jane.core.cancellation import checkpoint
-from jane.core.phrases import NOTE, READ, addressed, key
+from jane.core.phrases import NOTE, READ, TRANSCRIPT_INTRO, addressed, key
 from jane.core.planner import LISTS, TASK, REMIND
 from jane.core.pages import WebError, clean, read_page, safe_url
 from jane.core.search import headlines, search
@@ -41,7 +41,8 @@ def local_only(line):
     phrase = addressed(line) or line
     phrase = " ".join(phrase.split())
     query = re.sub(r"^(?:покажи|прочитай|открой|перечисли|назови) ", "", key(phrase))
-    if (phrase.startswith("/") or NOTE.match(phrase) or key(phrase) in READ
+    if (phrase.startswith("/") or query.startswith(key(TRANSCRIPT_INTRO))
+            or NOTE.match(phrase) or key(phrase) in READ
             or TASK.match(phrase) or REMIND.match(phrase) or query in LISTS):
         return True
     try:

@@ -30,6 +30,9 @@ def draw_icon(c, name):
         line(7, 10, 11, 10)
     elif name == "Память":
         line(5, 3, 16, 3, 16, 18, 10.5, 14, 5, 18, 5, 3)
+    elif name == "Аудио":
+        for i, size in enumerate((2, 5, 9, 4, 6)):
+            line(2+i*4, 10-size, 2+i*4, 10+size)
     elif name == "История":
         c.create_arc(3, 3, 18, 18, start=195, extent=303, style="arc", width=1.5)
         line(2, 4, 2, 9, 7, 9)
@@ -57,7 +60,7 @@ class Tab:
         self.icon.pack(side="left", padx=(11, 0))
         draw_icon(self.icon, title)
         self.button = button(self.base, title, action, NAV, TEXT, anchor="w")
-        self.button.configure(pady=5, padx=10, activeforeground=WHITE)
+        self.button.configure(pady=4, padx=10, activeforeground=WHITE)
         self.button.pack(side="left", fill="x", expand=True)
         for w in (self.base, self.icon, self.line):
             w.bind("<Button-1>", lambda e: self.button.invoke())

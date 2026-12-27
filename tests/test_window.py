@@ -417,3 +417,71 @@ class WindowTest(unittest.TestCase):
             self.settle()
             self.assertIn("ошибка теста", app.settings.message.get())
             self.assertFalse(app.log.get("1.0", "end").strip())
+
+    def test_import_never_executes_speech_or_sends_it_to_search(self):
+        from jane.voice.recordings import Transcript
+        import tempfile
+        from pathlib import Path
+        a = self.app
+        a.show("Аудио")
+        page = a.recorder_page
+        result = Transcript("Открой калькулятор.\n\nДобавь задачу купить бумагу.", 13, 0)
+        with patch("tkinter.filedialog.askopenfilename", return_value="голос.ogg"), \
+                patch("jane.desktop.jobs.transcribe", return_value=result), \
+                patch("jane.desktop.jobs.ask") as ask, patch("jane.desktop.jobs.search") as remote, \
+                patch("jane.desktop.tools.launch") as launch:
+            page.open_btn.invoke()
+            self.settle()
+            self.assertEqual(page.text(), result.text)
+            self.assertFalse(a.input())
+            self.assertFalse(self.memory.turns() or self.memory.planner.items())
+            page.outline()
+            self.assertEqual(a.current, "Диалог")
+            self.assertIn(result.text, a.input())
+            a.internet.invoke()
+            ask.assert_not_called()
+            remote.assert_not_called()
+            launch.assert_not_called()
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)/"Тест.txt"
+            with patch("tkinter.filedialog.asksaveasfilename", return_value=str(path)):
+                page.export()
+            self.assertEqual(path.read_text(encoding="utf-8").strip(), result.text)
+            page.clear()
+            self.assertFalse(page.text())
+
+    def test_audio_cancel_or_error_preserves_previous_text(self):
+        a = self.app
+        a.show("Аудио")
+        page = a.recorder_page
+        page.replace("первая запись")
+        with patch("tkinter.filedialog.askopenfilename", return_value="вторая.mp3"), \
+                patch("tkinter.messagebox.askyesno", return_value=True), \
+                patch("jane.desktop.jobs.transcribe", side_effect=ValueError("битый файл")):
+            page.pick()
+            a.stop()
+            self.assertEqual(page.text(), "первая запись")
+            self.assertFalse(a.job)
+            self.assertIsNone(a.job_screen)
+            page.pick()
+            self.settle()
+            self.assertEqual(page.text(), "первая запись")
+            self.assertEqual(page.status.get(), "битый файл")
+            self.assertFalse(a.log.get("1.0", "end").strip())
+
+    def test_transcript_selection_and_draft_cancel(self):
+        a = self.app
+        a.insert_example("оставить")
+        a.show("Аудио")
+        page = a.recorder_page
+        page.replace("выбор " + "текст " * 800)
+        page.outline()
+        self.assertIn("Выдели", page.status.get())
+        page.editor.tag_add("sel", "1.0", "1.5")
+        with patch("tkinter.messagebox.askyesno", return_value=False):
+            page.outline()
+            self.assertEqual(a.input(), "оставить")
+        with patch("tkinter.messagebox.askyesno", return_value=True):
+            page.outline()
+            self.assertTrue(a.input().endswith("выбор"))
+            self.assertLess(len(a.input()), 200)

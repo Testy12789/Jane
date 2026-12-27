@@ -30,6 +30,7 @@ from jane.ui.memory import FactsPanel
 from jane.ui.settings import Settings
 from jane.ui.navigation import Tab
 from jane.ui.examples import Examples
+from jane.ui.transcript import RecordingPage
 
 
 DESKTOP_PROMPT = (
@@ -48,7 +49,7 @@ class Jane:
         self.root, self.memory, self.startup = root, memory, startup
         self.model = chat.default_model()
         self.agent = LLManager(self.model, chat.PROMPT + DESKTOP_PROMPT, memory=memory)
-        self.job = self.poll_id = self.current = None
+        self.job = self.poll_id = self.current = self.job_screen = None
         self.recording = False
         self.preferences = Preferences.load(memory)
         self.last = ""
@@ -89,7 +90,7 @@ class Jane:
         self.alert_text = label(self.notice, "", 10, "#743d08", True)
         self.alert_text.pack(side="left", padx=12)
         self.alert_text.bind("<Configure>", lambda e: self.alert_text.configure(wraplength=max(100, e.width - 6)))
-        pages = ("Диалог", "Задачи", "Заметки", "Память", "История", "Примеры", "Настройки")
+        pages = ("Диалог", "Задачи", "Заметки", "Аудио", "Память", "История", "Примеры", "Настройки")
         for i, name in enumerate(pages, 1):
             self.pages[name] = panel(self.content)
             self.tabs[name] = Tab(side, name, lambda n=name: self.show(n))
@@ -106,11 +107,13 @@ class Jane:
               10, "#bfcae8").pack(side="bottom", fill="x", padx=23, pady=11)
         self.timer_btn = button(side, "Таймер", self.timer_dialog, NAV_ON, MINT)
         self.timer_btn.pack(fill="x", padx=15, pady=(5, 8))
+        side.bind("<Configure>", self.fit_sidebar)
         self.build_chat()
         self.tasks = TaskBoard(self.pages["Задачи"], self.heading("Задачи"), memory.planner)
         self.facts_panel = FactsPanel(self, self.pages["Память"], self.heading("Память"))
         self.build_notes()
         self.build_history()
+        self.recorder_page = RecordingPage(self, self.pages["Аудио"], self.heading("Аудио"))
         self.examples = Examples(self, self.pages["Примеры"], self.heading("Примеры"))
         self.settings = Settings(self, self.pages["Настройки"], self.heading("Настройки"))
         self.show("Диалог")
@@ -122,6 +125,11 @@ class Jane:
         root.bind("<Escape>", lambda e: self.stop())
         self.tick()
         self.alert_id = self.root.after(500, self.check_alerts)
+
+    def fit_sidebar(self, event):
+        padding = 2 if event.height < 630 else 4 if event.height < 675 else 6
+        for tab in self.tabs.values():
+            tab.button.configure(pady=padding)
 
     def show_alerts(self):
         self.notice.pack_forget()
@@ -152,7 +160,7 @@ class Jane:
     def show(self, name):
         if self.current == name:
             return
-        if self.recording or self.conversation.active or self.settings.running:
+        if self.recording or self.conversation.active or self.job_screen is self.settings:
             self.stop()
         if self.current:
             self.pages[self.current].pack_forget()
@@ -187,7 +195,7 @@ class Jane:
         tk.Checkbutton(head, text="Читать вслух", variable=self.voice, bg=PAPER,
                        activebackground=PAPER, fg=INK, font=font(10), cursor="hand2"
                        ).pack(side="right")
-        self.repeat = button(head, "Повторить", self.replay, PALE, PURPLE, state="disabled")
+        self.repeat = button(head, "Озвучить", self.replay, PALE, PURPLE, state="disabled")
         self.repeat.pack(side="right", padx=10)
         self.copy = button(head, "Копировать", self.copy_last, WHITE, INK, state="disabled")
         self.copy.pack(side="right")
@@ -510,7 +518,8 @@ class Jane:
 
         self.work("Подготовка микрофона…", jobs.dictate, (self.preferences,), insert)
 
-    def work(self, status, function, args, finish, *, recover=""):
+    def work(self, status, function, args, finish, *, recover="", screen=None):
+        self.job_screen = screen
         self.restore_on_error = recover
         self.new_btn.configure(state="disabled")
         self.status.set(status)
@@ -527,6 +536,7 @@ class Jane:
         self.poll_id = self.root.after(35, self.poll)
 
     def idle(self):
+        screen, self.job_screen = self.job_screen, None
         self.new_btn.configure(state="normal")
         self.job = None
         self.recording = False
@@ -538,15 +548,16 @@ class Jane:
         self.repeat.configure(state="normal" if self.last else "disabled")
         self.copy.configure(state="normal" if self.last else "disabled")
         self.status.set("Готова к работе")
+        return screen
 
     def stop(self):
         self.conversation.end()
         if self.job:
             self.job.cancelled.set()
             self.root.after_cancel(self.poll_id)
-            self.idle()
-            if self.settings.running:
-                self.settings.end()
+            screen = self.idle()
+            if screen is not None:
+                screen.end()
                 return
             self.write("\n")
             self.write("Остановлено.\n", "Система")
@@ -560,15 +571,17 @@ class Jane:
                 break
             if kind == "status":
                 self.status.set(value)
+                if self.job_screen is self.recorder_page:
+                    self.recorder_page.status.set(value)
             elif kind == "level":
                 (self.settings.meter if self.settings.running else self.meter).show(value)
             elif kind == "chunk":
                 self.status.set("Печатаю ответ…")
                 self.write(value)
             else:
-                self.idle()
-                if self.settings.running:
-                    self.settings.end(value if kind == "error" else "")
+                screen = self.idle()
+                if screen is not None:
+                    screen.end(value if kind == "error" else "")
                     if kind == "done":
                         self.finish(value)
                     return
@@ -777,7 +790,7 @@ class Jane:
     def close(self):
         if self.recording or self.conversation.active:
             self.stop()
-        if not self.discard():
+        if not self.discard() or not self.recorder_page.discard():
             return
         if self.timer.remaining() and not messagebox.askyesno(
                 "Jane", "При выходе таймер остановится. Закрыть окно?", parent=self.root):

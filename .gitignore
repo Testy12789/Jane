@@ -10,6 +10,11 @@ wheels/
 .venv
 recordings/
 *.wav
+*.ogg
+*.mp3
+*.m4a
+*.flac
+*.opus
 *.onnx
 *.onnx.json
 .env

@@ -19,6 +19,7 @@ def main():
     parser.add_argument("--config", type=Path, default=Path(__file__).with_name("config.yaml"))
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--file", type=Path, help="обработать WAV без микрофона")
+    modes.add_argument("--transcribe", type=Path, help="расшифровать аудиозапись до 5 минут")
     modes.add_argument("--devices", action="store_true", help="показать устройства")
     modes.add_argument("--loop", action="store_true", help="слушать до Ctrl+C")
     parser.add_argument("--mic", type=int, help="номер микрофона")
@@ -42,6 +43,12 @@ def main():
         if args.model:
             options["model"] = args.model
         stt = STT(**options)
+        if args.transcribe:
+            from jane.voice.recordings import transcribe_file
+            result = transcribe_file(args.transcribe, detect, stt,
+                                     lambda line: print(line, file=sys.stderr, flush=True))
+            print(result.text)
+            return 0
         while True:
             if args.file:
                 data = read_wav(args.file)
