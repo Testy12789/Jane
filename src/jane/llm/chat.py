@@ -10,6 +10,7 @@ import sqlite3
 import yaml
 
 from jane.core.context import Memory, normalize
+from jane.core import facts
 from jane.core.history import recall
 from jane.core.desktop import local_action
 from jane.core.planner import stamp, task_action
@@ -90,20 +91,18 @@ def commands(memory, line):
         if input(f"Удалить заметку №{arg}? [да/нет] ").strip().casefold() != "да":
             return "Отменено."
         return "Удалено." if memory.delete_note(int(arg)) else "Такой заметки нет."
-    if action in ("/remember", "запомни"):
-        name, sep, value = arg.partition("=")
-        if not sep:
-            name, sep, value = arg.partition(":")
-        if not sep:
-            return "Пример: запомни тема = распознавание речи"
-        memory.remember(name, value)
-        return f"Сохранено: {normalize(name)} = {value.strip()}"
-    if action in ("/get", "напомни"):
-        return memory.facts().get(normalize(arg), "Такой записи нет.")
-    if action == "/memory":
-        return "\n".join(f"{k} = {v}" for k, v in memory.facts().items()) or "Фактов нет."
-    if action == "/forget":
-        return "Факт удалён. История сохранена." if memory.forget(arg) else "Такой записи нет."
+    if fact := facts.parse(line):
+        if fact.kind == "set":
+            old = memory.facts().get(fact.name)
+            if not fact.explicit and input(f"Сохранить «{fact.name} = {fact.value}»? [да/нет] ").strip().casefold() != "да":
+                return "Отменено."
+            memory.remember(fact.name, fact.value, expected=old)
+            return f"Сохранено: {fact.name} = {fact.value}"
+        if fact.kind == "forget":
+            if action != "/forget" and input(f"Забыть «{fact.name}»? [да/нет] ").strip().casefold() != "да":
+                return "Отменено."
+            return "Факт удалён. История сохранена." if memory.forget(fact.name) else "Такой записи нет."
+        return facts.lookup(memory, fact)
     if action in ("/find", "/history"):
         pairs = memory.search(arg) if action == "/find" else memory.turns()
         return "\n".join(f"Вы: {q}\nJane: {a}" for q, a in pairs) or "Диалогов нет."
@@ -166,6 +165,13 @@ async def respond(line, agent, model, web_mode, *, spoken=False, local=False):
         if kind in {"reply", "help"}:
             return value
         return "Управление таймером и запуск программ доступны в окне Jane."
+    if spoken and not local and (fact := facts.parse(line)):
+        if fact.kind == "get":
+            value = facts.lookup(agent.memory, fact)
+            if value is not None:
+                return value
+        else:
+            return "Для управления фактами открой вкладку «Память» или введи команду с клавиатуры."
     if web_mode == "off" and line.partition(" ")[0].lower() in {"/read", "/search", "/news"}:
         return "Интернет отключён. Включить: /web ask"
     request = None if local or web_mode == "off" else web.route(line)

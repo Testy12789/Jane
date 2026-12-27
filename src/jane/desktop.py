@@ -9,6 +9,7 @@ from tkinter import messagebox
 
 from jane import desktop_jobs as jobs
 from jane.core import desktop as tools
+from jane.core import facts
 from jane.core.context import Memory, normalize
 from jane.core.history import recall
 from jane.core.planner import stamp, task_action
@@ -24,6 +25,7 @@ from jane.ui.style import (
 from jane.ui.tasks import TaskBoard
 from jane.ui.conversation import Conversation, Meter
 from jane.ui.history import Archive
+from jane.ui.memory import FactsPanel
 
 
 DESKTOP_PROMPT = (
@@ -76,12 +78,12 @@ class Jane:
         button(self.notice, "Задачи", self.show_alerts, "#ffefd2").pack(side="right")
         self.alert_text = label(self.notice, "", 10, "#743d08", True)
         self.alert_text.pack(side="left", padx=12)
-        for name in ("Диалог", "Задачи", "Заметки", "История"):
+        for name in ("Диалог", "Задачи", "Заметки", "Память", "История"):
             self.pages[name] = panel(self.content)
             tab = button(side, name, lambda n=name: self.show(n), NAV, "#c8d1eb", anchor="w")
-            tab.pack(fill="x", padx=15, pady=3)
+            tab.pack(fill="x", padx=15, pady=1)
             self.tabs[name] = tab
-        label(side, "ИНСТРУМЕНТЫ", 9, "#a0adcf", True).pack(fill="x", padx=27, pady=(18, 8))
+        label(side, "ИНСТРУМЕНТЫ", 9, "#a0adcf", True).pack(fill="x", padx=27, pady=(12, 4))
         for title, phrase in (("Калькулятор", "Открой калькулятор"),
                               ("Мои файлы", "Открой проводник")):
             button(side, title, lambda p=phrase: self.action(p), NAV, WHITE,
@@ -93,6 +95,7 @@ class Jane:
         self.timer_btn.pack(fill="x", padx=15, pady=12)
         self.build_chat()
         self.tasks = TaskBoard(self.pages["Задачи"], self.heading("Задачи"), memory.planner)
+        self.facts_panel = FactsPanel(self, self.pages["Память"], self.heading("Память"))
         self.build_notes()
         self.build_history()
         self.show("Диалог")
@@ -147,6 +150,8 @@ class Jane:
             self.load_notes()
         elif name == "Задачи":
             self.tasks.refresh()
+        elif name == "Память":
+            self.facts_panel.refresh()
         else:
             self.history()
 
@@ -340,7 +345,20 @@ class Jane:
             reply = latest[0][1] if latest else "Заметок пока нет."
         elif task := task_action(line):
             reply = self.action(line, task)
-        elif cmd in {"/get", "напомни", "/remember", "запомни", "/memory", "/notes"}:
+        elif fact := facts.parse(line):
+            reply = self.facts_panel.apply(fact)
+            if fact.kind in {"set", "forget"} and reply != "Отменено.":
+                self.clear_draft()
+                self.write(reply + "\n", "Система")
+                return
+            if fact.kind in {"set", "forget"}:
+                self.status.set(reply)
+                return
+            if fact.kind == "list":
+                self.clear_draft()
+                self.show("Память")
+                return
+        elif cmd == "/notes":
             reply = chat.commands(self.memory, text)
         elif cmd.startswith("/") and cmd != "/calc":
             raise ValueError("В окне доступны /calc, /get, /remember, /memory, /note, /notes, /search, /news и /read.")

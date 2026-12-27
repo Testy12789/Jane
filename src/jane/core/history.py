@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 import re
 import time
+from jane.core.phrases import normalize
 
 
 @dataclass(frozen=True)
@@ -105,7 +106,6 @@ class History:
         return rows[::-1]
 
     def list(self, query=""):
-        from jane.core.context import normalize
         needle = normalize(query)
         records = self.db.execute("""
             SELECT c.id,c.title,c.updated,t.question,t.answer

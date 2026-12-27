@@ -212,6 +212,24 @@ class WindowTest(unittest.TestCase):
         prompt = str(self.app.agent.messages_for("Какие планы?"))
         self.assertNotIn("секретная задача", prompt)
 
+    def test_explicit_profile_facts(self):
+        app = self.app
+        with patch("tkinter.messagebox.askyesno", return_value=True), \
+                patch("jane.desktop.jobs.ask") as model:
+            app.draft.insert("end", "Запомни, что мой любимый предмет — физика.")
+            app.send_btn.invoke()
+            self.assertEqual(self.memory.facts(), {"любимый предмет": "физика"})
+            app.new_chat()
+            app.draft.insert("end", "Какой мой любимый предмет?")
+            app.send_btn.invoke()
+            self.assertEqual(app.last, "физика")
+            model.assert_not_called()
+            app.show("Память")
+            self.assertEqual(app.facts_panel.selected(), ("любимый предмет", "физика"))
+            app.facts_panel.forget()
+            self.assertFalse(self.memory.facts())
+            self.assertFalse(self.memory.turns())
+
     def test_hands_free_turns_do_not_execute_answers(self):
         app = self.app
         turns = iter(["Открой проводник", "Джейн, запиши в заметки идея", "Да.",

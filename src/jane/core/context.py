@@ -6,19 +6,18 @@ import re
 import sqlite3
 from jane.core.history import History
 from jane.core.planner import Planner
+from jane.core.facts import validate
+from jane.core.phrases import normalize
 
 MAX_TURNS = 250
 RECENT = 6
 MAX_FACTS = 24
+ANY_VALUE = object()
 
 
 def default_path():
     root = os.getenv("LOCALAPPDATA") if os.name == "nt" else os.getenv("XDG_DATA_HOME")
     return (Path(root) if root else Path.home() / ".local/share") / "Jane" / "memory.sqlite3"
-
-
-def normalize(value):
-    return " ".join(value.casefold().split()).replace("ё", "е")
 
 
 class Memory:
@@ -59,13 +58,13 @@ class Memory:
             "SELECT name,value FROM facts WHERE profile=? ORDER BY name", (self.profile,)
         ))
 
-    def remember(self, name, value):
-        name, value = normalize(name), value.strip()
-        if not 1 <= len(name) <= 48 or not 1 <= len(value) <= 240:
-            raise ValueError("Нужны ключ (1–48 символов) и значение (1–240 символов).")
+    def remember(self, name, value, *, expected=ANY_VALUE):
+        name, value = validate(name, value)
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             facts = self.facts()
+            if expected is not ANY_VALUE and facts.get(name) != expected:
+                raise ValueError("Факт изменился. Обнови память и проверь значение.")
             if name not in facts and len(facts) >= MAX_FACTS:
                 raise ValueError("Память заполнена. Удалите запись командой /forget.")
             self.db.execute("""
@@ -73,8 +72,12 @@ class Memory:
                 ON CONFLICT(profile,name) DO UPDATE SET value=excluded.value
             """, (self.profile, name, value))
 
-    def forget(self, name):
+    def forget(self, name, *, expected=ANY_VALUE):
         with self.db:
+            if expected is not ANY_VALUE:
+                self.db.execute("BEGIN IMMEDIATE")
+                if self.facts().get(normalize(name)) != expected:
+                    raise ValueError("Факт изменился. Обнови память и проверь значение.")
             return self.db.execute("DELETE FROM facts WHERE profile=? AND name=?",
                                    (self.profile, normalize(name))).rowcount > 0
 

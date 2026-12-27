@@ -10,6 +10,7 @@ import re
 import time
 
 from jane.core.desktop import local_action
+from jane.core import facts
 from jane.core.phrases import MONTHS, NOTE, READ, STOP, addressed, key
 from jane.core.planner import Draft
 from jane.core.russian import human_duration
@@ -125,6 +126,13 @@ class Session:
             if kind in {"reply", "help"}:
                 return Step("say", value, line)
             return Step("say", "Эту команду можно выполнить в окне Jane.", line)
+        fact = facts.parse(line)
+        if fact:
+            if fact.kind == "set":
+                return self._confirm("fact", fact, f"Запомнить? {fact.name} — {fact.value.rstrip('.!?')}.", line)
+            if fact.kind == "get":
+                return Step("lookup", fact, line)
+            return Step("say", "Для просмотра и удаления фактов открой вкладку «Память».")
         if "заметк" in command or command.startswith(("напомни", "запомни")):
             return Step("review", "Проверь команду перед сохранением или чтением.", line)
         if web.route(line):

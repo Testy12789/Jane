@@ -4,6 +4,7 @@ import time
 import tkinter as tk
 
 from jane import desktop_jobs as jobs
+from jane.core import facts
 from jane.core.russian import human_duration
 from jane.ui.style import MINT, NAV_ON, PURPLE, WHITE, button
 from jane.voice.session import Session
@@ -34,6 +35,7 @@ class Conversation:
     def __init__(self, app, side):
         self.app = app
         self.session = None
+        self.old_value = None
         self.button = button(side, "Говорить с Jane", self.toggle, NAV_ON, MINT)
         self.button.pack(fill="x", padx=15, pady=(0, 10))
         app.root.bind("<Unmap>", self._unmap, add="+")
@@ -115,6 +117,10 @@ class Conversation:
             if self.session.pending or self.session.follow:
                 if self.session.pending and self.session.pending.kind == "timer" and a.timer.remaining():
                     value = "Это заменит текущий таймер. " + value
+                if self.session.pending and self.session.pending.kind == "fact":
+                    self.old_value = a.memory.facts().get(self.session.pending.value.name)
+                    if self.old_value is not None:
+                        value = "Это заменит предыдущую запись. " + value
                 a.write(value + "\n", "Jane")
                 self.speak(value)
             else:
@@ -124,6 +130,16 @@ class Conversation:
         elif kind == "note":
             a.memory.add_note(value)
             a.answer("Заметка сохранена.")
+        elif kind == "fact":
+            a.memory.remember(value.name, value.value, expected=self.old_value)
+            self.old_value = None
+            a.answer("Запомнила.")
+        elif kind == "lookup":
+            answer = facts.lookup(a.memory, value)
+            if answer is None:
+                a.ask(step.heard)
+            else:
+                a.answer(answer)
         elif kind == "last_note":
             notes = a.memory.notes(1)
             a.answer("Последняя заметка. " + notes[0][1] if notes else "Заметок пока нет.")

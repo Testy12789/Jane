@@ -2,7 +2,10 @@
 
 import re
 
-from jane.core.context import normalize
+
+def normalize(value):
+    return " ".join(value.casefold().split()).replace("ё", "е")
+
 
 NAME = re.compile(r"^(джейн|jane|джин)(?=$|[\s,.:;!?…—-])[\s,.:;!?…—]*(?:-\s+)?", re.I)
 NOTE = re.compile(r"^(?:запиши|сохрани|добавь|создай)(?: в заметк[ие]| заметку)(?=$|[\s,.:!?—-])[\s,.:!?—-]*", re.I)
