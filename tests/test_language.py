@@ -52,6 +52,7 @@ class RussianTest(TestCase):
         now = datetime(2026, 12, 31, 23, 55)
         self.assertIn("пятница, 1 января 2027", calendar_reply("какой завтра будет день недели", now))
         self.assertIn("23:55", calendar_reply("который час", now))
+        self.assertEqual(calendar_reply("какой сейчас год", now), "2026")
         self.assertIsNone(calendar_reply("какой сегодня праздник", now))
 
     def test_local_reply_avoids_search(self):

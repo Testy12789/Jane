@@ -87,6 +87,12 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(self.m.related("Как там магнолия?"), ["Проект называется Магнолия"])
         self.assertFalse(self.m.related("Секретный"))
 
+    def test_find_inflected_words(self):
+        self.m.save_turn("Встречаемся в кабинете 412.", "Хорошо.")
+        for i in range(7):
+            self.m.save_turn(str(i), "ок")
+        self.assertEqual(self.m.related("Какой номер кабинета?"), ["Встречаемся в кабинете 412."])
+
     def test_context_is_restored_but_not_duplicated(self):
         self.m.remember("язык", "русский")
         self.m.save_turn("Как дела?", "Хорошо")

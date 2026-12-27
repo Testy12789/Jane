@@ -137,7 +137,10 @@ class Memory:
                    "пожалуйста", "помнишь", "сегодня", "нужно", "можешь", "только"}
 
         def tokens(text):
-            return set(re.findall(r"\w{5,}", normalize(text))) - ignored
+            words = set(re.findall(r"\w{5,}", normalize(text))) - ignored
+            # Match common case endings in Russian («кабинета» and «кабинете»).
+            return {re.sub(r"(?<=[а-я])(?:ами|ями|ах|ях|ом|ем|ой|ей|ов|ев|а|я|е|у|ю|ы|и)$", "", w)
+                    if len(w) >= 6 else w for w in words}
 
         terms = tokens(query)
         if not terms:

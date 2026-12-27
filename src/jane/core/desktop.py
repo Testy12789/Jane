@@ -41,6 +41,8 @@ def duration(phrase):
 
 def calendar_reply(command, now=None):
     now = now or datetime.now()
+    if command in {"какой сейчас год", "какой сегодня год", "какой год"}:
+        return str(now.year)
     command = re.sub(r"[,.?!]+\s+", " ", command)
     if command in TIME | {"скажи время", "сколько сейчас времени", "который сейчас час"}:
         return now.strftime("Сейчас %H:%M.")
